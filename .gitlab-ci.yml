@@ -46,7 +46,7 @@ generate-child-pipeline:
       echo "$RESPONSE" | jq -r '.[] | "\(.id)|\(.path)"' |
       while IFS='|' read -r PROJECT_ID PROJECT_NAME
       do
-          echo "Generando job para $PROJECT_NAME ($PROJECT_ID)"
+          echo "Generando job para $PROJECT_NAME - $PROJECT_ID"
       done
 
 
