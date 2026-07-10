@@ -27,14 +27,12 @@ generate-child-pipeline:
 
       URL_PROJECTS="$CI_API_V4_URL/groups/$GROUP_ID/projects?per_page=100"
       echo "URL Consulta $URL_PROJECTS"
-      
-      curl -k -s --header "PRIVATE-TOKEN:$ACCESS_TOKEN" "$URL_PROJECTS"
-      | jq -c ".[] | select(.id != $CI_PROJECT_ID)" \
-      | while read PROJECT
+
+      curl -k -s --header "PRIVATE-TOKEN:$ACCESS_TOKEN" "$URL_PROJECTS"   | jq -r -c ".[] | select(.id != $CI_PROJECT_ID)"  | while read PROJECT
       do
 
-        PROJECT_ID=$(echo "$PROJECT" | jq -r '.id')
-        PROJECT_NAME=$(echo "$PROJECT" | jq -r '.path')
+        PROJECT_ID=$(echo "$PROJECT" | jq  '.id')
+        PROJECT_NAME=$(echo "$PROJECT" | jq  '.path')
 
         JOB_NAME=$(echo "$PROJECT_NAME" | tr '-' '_')
 
