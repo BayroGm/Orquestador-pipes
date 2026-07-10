@@ -20,8 +20,7 @@ deploy-job:
       echo "Respuesta:"
       echo "$RESPONSE"
 
-      echo "$RESPONSE" | jq -r '
-        .[] |
+      echo "$RESPONSE" | jq -r ' |
         select(.downstream_pipeline != null) |
         "PROJECT_ID=\(.downstream_pipeline.project_id) PIPELINE_ID=\(.downstream_pipeline.id)"
       '
