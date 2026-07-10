@@ -33,18 +33,12 @@ generate-child-pipeline:
       curl -k -s \
         --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
         "$URL_PROJECTS" \
-      | jq -c '.[]' \
+      | jq '.[]' \
       | while read PROJECT
         do
 
           PROJECT_ID=$(echo "$PROJECT" | jq -r '.id')
           PROJECT_NAME=$(echo "$PROJECT" | jq -r '.path')
-
-          if [ "$PROJECT_ID" = "$CI_PROJECT_ID" ]; then
-            continue
-          fi
-
-          JOB_NAME=$(echo "$PROJECT_NAME" | tr '-' '_' | tr '.' '_')
 
           echo "Generando job para $PROJECT_NAME  $PROJECT_ID"
 
