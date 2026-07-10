@@ -14,7 +14,7 @@ deploy-job:
 
     - |
       PROJECT_INFO=$(curl -k -s \
-        --header "PRIVATE-TOKEN: $GITLAB_TOKEN" \
+        --header "PRIVATE-TOKEN: $ACCESS_TOKEN" \
         "$CI_API_V4_URL/projects/$CI_PROJECT_ID")
       
       # ID del namespace/subgrupo actual
@@ -26,7 +26,7 @@ deploy-job:
 
       # Listar proyectos del subgrupo
       curl -k -s \
-        --header "PRIVATE-TOKEN: $GITLAB_TOKEN" \
+        --header "PRIVATE-TOKEN: $ACCESS_TOKEN" \
         "$CI_API_V4_URL/groups/$GROUP_ID/projects?per_page=100" |
       jq -r '.[] | "PROJECT_ID=\(.id) NAME=\(.path_with_namespace)"'
 
