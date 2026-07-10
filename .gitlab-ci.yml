@@ -11,19 +11,30 @@ deploy-job:
     - echo "PROJECT=$CI_PROJECT_ID"
     - echo "PIPELINE=$CI_PIPELINE_ID"
     - echo "API=$CI_API_V4_URL"
+    - env
 
     - |
-      RESPONSE=$(curl -k -s \
-        --header "PRIVATE-TOKEN: $ACCESS_TOKEN" \
-        "$CI_API_V4_URL/projects/$CI_PROJECT_ID/pipelines/$CI_PIPELINE_ID/bridges")
+      PROJECT_INFO=$(curl -k -s \
+        --header "PRIVATE-TOKEN: $GITLAB_TOKEN" \
+        "$CI_API_V4_URL/projects/$CI_PROJECT_ID")
+      
+      # ID del namespace/subgrupo actual
+      GROUP_ID=$(echo "$PROJECT_INFO" | jq -r '.namespace.id')
 
-      echo "Respuesta:"
-      echo "$RESPONSE"
+      
+      # ID del namespace/subgrupo actual
+      GROUP_ID=$(echo "$PROJECT_INFO" | jq -r '.namespace.id')
 
-      echo "$RESPONSE" | jq -r ' |
-        select(.downstream_pipeline != null) |
-        "PROJECT_ID=\(.downstream_pipeline.project_id) PIPELINE_ID=\(.downstream_pipeline.id)"
-      '
+      echo "Subgrupo ID: $GROUP_ID"
+      echo ""
+      echo "Proyectos encontrados:"
+
+      
+      # Listar proyectos del subgrupo
+      curl -k -s \
+        --header "PRIVATE-TOKEN: $GITLAB_TOKEN" \
+        "$CI_API_V4_URL/groups/$GROUP_ID/projects?per_page=100" |
+      jq -r '.[] | "PROJECT_ID=\(.id) NAME=\(.path_with_namespace)"'
 
   tags:
     - qro
