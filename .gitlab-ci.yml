@@ -9,13 +9,9 @@ build-job:
   stage: build
   script:
     - | 
-      CHILD_IDS=$(
-        curl -s \
-        --header "PRIVATE-TOKEN: $GITLAB_TOKEN" \
-        "$CI_API_V4_URL/projects/$CI_PROJECT_ID/pipelines/$CI_PIPELINE_ID/bridges" |
-        jq -r '.[] | select(.downstream_pipeline != null) | .downstream_pipeline.id'
-      )
+      curl -s \
+      --header "PRIVATE-TOKEN: $GITLAB_TOKEN" \
+      "$CI_API_V4_URL/projects/$CI_PROJECT_ID/pipelines/$CI_PIPELINE_ID/bridges" | jq -r '.[] | select(.downstream_pipeline != null) | "PROJECT_ID=\(.downstream_pipeline.project_id) PIPELINE_ID=\(.downstream_pipeline.id)"'
 
     - echo "Child Pipelines:"
-    - echo "$CHILD_IDS"
 
