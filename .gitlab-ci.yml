@@ -33,9 +33,7 @@ generate-child-pipeline:
       RESPONSE=$(curl -k -s \
         --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
         "$URL_PROJECTS" \
-      | jq -c '.[]') \
-      
-        echo "Primeros 500 caracteres:"
+      | echo "Primeros 500 caracteres:"
         echo "$RESPONSE" | jq length
 
       | while read -r PROJECT
