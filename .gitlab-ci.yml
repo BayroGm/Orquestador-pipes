@@ -40,7 +40,7 @@ generate-child-pipeline:
           PROJECT_ID=$(echo "$PROJECT" | jq -r '.id')
           PROJECT_NAME=$(echo "$PROJECT" | jq -r '.path')
 
-          echo "Generando job para $PROJECT_NAME  $PROJECT_ID"
+          echo "Generando job para $PROJECT_NAME  +"" +$PROJECT_ID"
 
         done
 
