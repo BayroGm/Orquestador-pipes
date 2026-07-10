@@ -1,12 +1,11 @@
 
 stages:          # List of stages for jobs, and their order of execution
   - build
-  - test
   - deploy
 
-build-job:    
+deploy-job:    
   image: quay.ocp.banorte.com/base/cicd/jq   # This job runs in the build stage, which runs first.
-  stage: build
+  stage: deploy
   script:
     - | 
       curl -s \
@@ -14,4 +13,6 @@ build-job:
       "$CI_API_V4_URL/projects/$CI_PROJECT_ID/pipelines/$CI_PIPELINE_ID/bridges" | jq -r '.[] | select(.downstream_pipeline != null) | "PROJECT_ID=\(.downstream_pipeline.project_id) PIPELINE_ID=\(.downstream_pipeline.id)"'
 
     - echo "Child Pipelines:"
+  tags:
+    - qro
 
