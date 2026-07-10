@@ -38,10 +38,7 @@ generate-child-pipeline:
         echo "Primeros 500 caracteres:"
         echo "$RESPONSE" | jq length
 
-      | 
-        echo "$RESPONSE" |
-        jq -c '.[]' |
-        while read -r PROJECT
+      | while read -r PROJECT
         do
             PROJECT_ID=$(echo "$PROJECT" | jq -r '.id')
             PROJECT_NAME=$(echo "$PROJECT" | jq -r '.path')
