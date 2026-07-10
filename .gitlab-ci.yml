@@ -42,14 +42,13 @@ generate-child-pipeline:
       echo "Cantidad de proyectos:"
       echo "$RESPONSE" | jq length
 
-      echo "$RESPONSE" | jq -c '.[]' |
-      while read -r PROJECT
+     
+      echo "$RESPONSE" | jq -r '.[] | "\(.id)|\(.path)"' |
+      while IFS='|' read -r PROJECT_ID PROJECT_NAME
       do
-          PROJECT_ID=$(jq -r '.id' <<< "$PROJECT")
-          PROJECT_NAME=$(jq -r '.path' <<< "$PROJECT")
-
           echo "Generando job para $PROJECT_NAME ($PROJECT_ID)"
       done
+
 
   artifacts:
     paths:
