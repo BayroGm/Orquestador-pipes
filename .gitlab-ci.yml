@@ -32,23 +32,24 @@ generate-child-pipeline:
 
       RESPONSE=$(curl -k -s \
         --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
-        "$URL_PROJECTS" \
-      | echo "Primeros 500 caracteres:"
-        echo "$RESPONSE" | jq length
+        "$URL_PROJECTS")
 
-      | while read -r PROJECT
-        do
-            PROJECT_ID=$(echo "$PROJECT" | jq -r '.id')
-            PROJECT_NAME=$(echo "$PROJECT" | jq -r '.path')
+      echo "JSON válido?"
 
-            echo "Generando job para $PROJECT_NAME $PROJECT_ID"
-        done
+      echo "$RESPONSE" | jq empty
+      echo "RC=$?"
 
+      echo "Cantidad de proyectos:"
+      echo "$RESPONSE" | jq length
 
-      echo "====================================="
-      echo "CONTENIDO DEL CHILD PIPELINE"
-      echo "====================================="
-      cat child.yml
+      echo "$RESPONSE" | jq -c '.[]' |
+      while read -r PROJECT
+      do
+          PROJECT_ID=$(jq -r '.id' <<< "$PROJECT")
+          PROJECT_NAME=$(jq -r '.path' <<< "$PROJECT")
+
+          echo "Generando job para $PROJECT_NAME ($PROJECT_ID)"
+      done
 
   artifacts:
     paths:
