@@ -30,10 +30,10 @@ generate-child-pipeline:
 
       echo "Consultando:$URL_PROJECTS"
 
-      curl -k -s \
+      RESPONSE=$(curl -k -s \
         --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
         "$URL_PROJECTS" \
-      | jq -c '.[]' \
+      | jq -c '.[]') \
       
         echo "Primeros 500 caracteres:"
         echo "$RESPONSE" | head -c 500
@@ -44,15 +44,17 @@ generate-child-pipeline:
 
         echo "RC=$?"
 
-      | while read PROJECT
+      | 
+        echo "$RESPONSE" |
+        jq -c '.[]' |
+        while read -r PROJECT
         do
+            PROJECT_ID=$(echo "$PROJECT" | jq -r '.id')
+            PROJECT_NAME=$(echo "$PROJECT" | jq -r '.path')
 
-          PROJECT_ID=$(echo "$PROJECT" | jq -r '.id')
-          PROJECT_NAME=$(echo "$PROJECT" | jq -r '.path')
-
-          echo "Generando job para $PROJECT_NAME  $PROJECT_ID"
-
+            echo "Generando job para $PROJECT_NAME $PROJECT_ID"
         done
+
 
       echo "====================================="
       echo "CONTENIDO DEL CHILD PIPELINE"
