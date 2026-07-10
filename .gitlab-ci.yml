@@ -46,7 +46,7 @@ generate-child-pipeline:
 
           JOB_NAME=$(echo "$PROJECT_NAME" | tr '-' '_' | tr '.' '_')
 
-          echo "Generando job para $PROJECT_NAME"
+          echo "Generando job para $PROJECT_NAME  $PROJECT_ID"
 
           echo "trigger_${JOB_NAME}:" >> child.yml
           echo "  stage:trigger" >> child.yml
