@@ -33,7 +33,7 @@ generate-child-pipeline:
       curl -k -s \
         --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
         "$URL_PROJECTS" \
-      | jq '.[]' \
+      | jq -c '.[]' \
       | while read PROJECT
         do
 
