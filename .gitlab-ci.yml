@@ -10,4 +10,5 @@ build-job:
   script:
     - echo "Proyecto actual $CI_PROJECT_ID"
     - echo "Namespace $CI_PROJECT_NAMESPACE"
+    - env
 
