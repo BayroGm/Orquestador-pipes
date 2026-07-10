@@ -13,8 +13,8 @@ deploy-job:
     - echo "API=$CI_API_V4_URL"
 
     - |
-      RESPONSE=$(curl -s \
-        --header "PRIVATE-TOKEN: $GITLAB_TOKEN" \
+      RESPONSE=$(curl -k -s \
+        --header "PRIVATE-TOKEN: $ACCESS_TOKEN" \
         "$CI_API_V4_URL/projects/$CI_PROJECT_ID/pipelines/$CI_PIPELINE_ID/bridges")
 
       echo "Respuesta:"
