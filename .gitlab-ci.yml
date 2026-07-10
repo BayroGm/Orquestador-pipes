@@ -42,7 +42,7 @@ generate-child-pipeline:
 
           echo "Generando job para $PROJECT_NAME  $PROJECT_ID"
 
-          echo "trigger_${JOB_NAME}:" >> child.yml
+          echo "trigger_${PROJECT_ID}:" >> child.yml
           echo "  stage:trigger" >> child.yml
           echo "  when:manual" >> child.yml
           echo "  variables:" >> child.yml
