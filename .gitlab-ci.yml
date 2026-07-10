@@ -34,6 +34,16 @@ generate-child-pipeline:
         --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
         "$URL_PROJECTS" \
       | jq -c '.[]' \
+      
+        echo "Primeros 500 caracteres:"
+        echo "$RESPONSE" | head -c 500
+
+        echo
+        echo "Validando JSON..."
+        echo "$RESPONSE" | jq empty
+
+        echo "RC=$?"
+
       | while read PROJECT
         do
 
