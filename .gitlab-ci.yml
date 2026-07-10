@@ -36,13 +36,7 @@ generate-child-pipeline:
       | jq -c '.[]') \
       
         echo "Primeros 500 caracteres:"
-        echo "$RESPONSE" | head -c 500
-
-        echo
-        echo "Validando JSON..."
-        echo "$RESPONSE" | jq empty
-
-        echo "RC=$?"
+        echo "$RESPONSE" | jq length
 
       | 
         echo "$RESPONSE" |
