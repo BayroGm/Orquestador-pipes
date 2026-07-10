@@ -53,7 +53,7 @@ generate-child-pipeline:
       echo "====================================="
       echo "CONTENIDO DEL CHILD PIPELINE"
       echo "====================================="
-      cat <<EOF >> child.yml
+      cat child.yml
 
   artifacts:
     paths:
