@@ -26,7 +26,7 @@ generate-child-pipeline:
       echo "  - trigger" >> child.yml
       echo "" >> child.yml
 
-      URL_PROJECTS="$CI_API_V4_URL/groups/$GROUP_ID/projects?per_page=100"
+      URL_PROJECTS="$CI_API_V4_URL/groups/$GROUP_ID/projects"
 
       echo "Consultando:$URL_PROJECTS"
 
