@@ -1,7 +1,7 @@
 stages:
   - prepare
 
-generate-child-pipeline:
+generate-projects-pipeline:
   image: quay.ocp.banorte.com/base/cicd/jq
   stage: prepare
   tags:
@@ -70,9 +70,9 @@ generate-child-pipeline:
 create-child-pipeline:
   stage: prepare
   needs:
-    - generate-child-pipeline
+    - generate-projects-pipeline
   trigger:
     include:
       - artifact: child.yml
-        job: generate-child-pipeline
+        job: generate-projects-pipeline
     strategy: depend
