@@ -51,7 +51,7 @@ generate-projects-pipeline:
 
           echo "trigger_${PROJECT_NAME}:" >> child.yml
           echo "  stage: trigger" >> child.yml
-          echo "  image: quay.ocp.banorte.com/base/cicd/jq"
+          echo "  image: quay.ocp.banorte.com/base/cicd/jq" >> child.yml
           echo "  when: manual" >> child.yml
           echo "  variables: " >> child.yml
           echo "    TARGET_PROJECT_ID: \"$PROJECT_ID\"" >> child.yml
@@ -59,6 +59,7 @@ generate-projects-pipeline:
           echo "  script:" >> child.yml
           echo "    - echo Proyecto=\${TARGET_PROJECT_NAME}" >> child.yml
           echo "    - echo ID=\${TARGET_PROJECT_ID}" >> child.yml
+          #echo  $(curl -k --request POST -s --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \"$CI_API_V4_URL/projects/$CI_PROJECT_ID/pipeline")
           echo "" >> child.yml
 
       done
