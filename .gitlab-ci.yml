@@ -51,6 +51,7 @@ generate-projects-pipeline:
 
           echo "trigger_${PROJECT_NAME}:" >> child.yml
           echo "  stage: trigger" >> child.yml
+          echo "  image: quay.ocp.banorte.com/base/cicd/jq"
           echo "  when: manual" >> child.yml
           echo "  variables: " >> child.yml
           echo "    TARGET_PROJECT_ID: \"$PROJECT_ID\"" >> child.yml
