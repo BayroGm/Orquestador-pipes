@@ -1,18 +1,56 @@
 stages:
-  - orchestrate
+  - laboratorio
+  - desarrollo
+  - pruebas
+  - produccion
 
-orchestrate:
+variables:
+  ORCH_GROUP_ID: "480"
+
+deploy_all_laboratorio:
+  stage: laboratorio
+  when: manual
   image: quay.ocp.banorte.com/base/cicd/jq
-  stage: orchestrate
   tags:
     - qro
+  variables:
+    TARGET_ENV: "laboratorio"
   script:
-    - chmod +x orchestrator.sh
-    - ./orchestrator.sh
-  artifacts:
-    paths:
-      - projects_all.json
-      - projects_filtered.json
-      - projects_valid.json
-      - projects_invalid.json
-    expire_in: 1 day
+    - chmod +x launch_environment.sh
+    - ./launch_environment.sh laboratorio
+
+deploy_all_desarrollo:
+  stage: desarrollo
+  when: manual
+  image: quay.ocp.banorte.com/base/cicd/jq
+  tags:
+    - qro
+  variables:
+    TARGET_ENV: "desarrollo"
+  script:
+    - chmod +x launch_environment.sh
+    - ./launch_environment.sh desarrollo
+
+deploy_all_pruebas:
+  stage: pruebas
+  when: manual
+  image: quay.ocp.banorte.com/base/cicd/jq
+  tags:
+    - qro
+  variables:
+    TARGET_ENV: "pruebas"
+  script:
+    - chmod +x launch_environment.sh
+    - ./launch_environment.sh pruebas
+
+deploy_all_produccion:
+  stage: produccion
+  when: manual
+  image: quay.ocp.banorte.com/base/cicd/jq
+  tags:
+    - qro
+  variables:
+    TARGET_ENV: "produccion"
+  script:
+    - chmod +x launch_environment.sh
+    - ./launch_environment.sh produccion
