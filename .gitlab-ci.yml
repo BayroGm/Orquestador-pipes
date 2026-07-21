@@ -6,7 +6,7 @@ variables:
   INPUT_FILE: orchestrator-input.json
 
 generate-child-pipeline:
-  image: quay.ocp.banorte.com/base/cicd/jq
+  image: quay.ocp.banorte.com/base/jq-git-oc
   stage: prepare
 
   tags:
