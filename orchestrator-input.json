@@ -1,8 +1,8 @@
 {
-  "group": "ap0162-mca",
   "idGroup": 480,
-  "branch": "dev",
+  "environment": "desarrollo",
   "mode": "include",
+  "dryRun": false,
   "projects": [
     "cre05-b316-consulta-saldos-movimientos-apolo-rest",
     "cre17-dispa-disposicion-lineas-credito-rest",
