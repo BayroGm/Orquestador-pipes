@@ -1,0 +1,20 @@
+{
+  "group": "ap0162-mca",
+  "branch": "dev",
+  "mode": "include",
+  "projects": [
+    "cre05-b316-consulta-saldos-movimientos-apolo-rest",
+    "cre17-dispa-disposicion-lineas-credito-rest",
+    "tar98-mw328-operaciones-tdc-rest",
+    "pds30-bgix-operaciones-ide-rest"
+  ],
+  "exclude": [
+    "legacy-app-old"
+  ],
+  "when": "manual",
+  "strategy": "depend",
+  "extra_variables": {
+    "DEPLOY_FT": "false",
+    "NOTES": "Despliegue quincenal"
+  }
+}
