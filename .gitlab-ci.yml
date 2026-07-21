@@ -1,58 +1,37 @@
 stages:
-  - laboratorio
-  - desarrollo
-  - pruebas
-  - produccion
+  - prepare
+  - trigger
 
 variables:
-  ORCH_GROUP_ID: "480"
+  INPUT_FILE: orchestrator-input.json
 
-deploy_all_laboratorio:
-  stage: laboratorio
-  when: manual
+generate-child-pipeline:
   image: quay.ocp.banorte.com/base/cicd/jq
+  stage: prepare
+
   tags:
     - qro
-  variables:
-    TARGET_ENV: "laboratorio"
-  script:
-    - jq --version
-    - chmod +x launch_environment.sh
-    - ./launch_environment.sh laboratorio
 
-deploy_all_desarrollo:
-  stage: desarrollo
-  when: manual
-  image: quay.ocp.banorte.com/base/cicd/jq
-  tags:
-    - qro
-  variables:
-    TARGET_ENV: "desarrollo"
   script:
-    - ls -lstrah
-    - chmod +x launch_environment.sh
-    - ./launch_environment.sh desarrollo
+    - chmod +x generate_child_pipeline.sh
+    - chmod +x generate_environment_pipeline.sh
+    - ./generate_child_pipeline.sh
 
-deploy_all_pruebas:
-  stage: pruebas
-  when: manual
-  image: quay.ocp.banorte.com/base/cicd/jq
-  tags:
-    - qro
-  variables:
-    TARGET_ENV: "pruebas"
-  script:
-    - chmod +x launch_environment.sh
-    - ./launch_environment.sh pruebas
+  artifacts:
+    expire_in: 1 day
+    paths:
+      - child.yml
+      - environment-*.yml
 
-deploy_all_produccion:
-  stage: produccion
-  when: manual
-  image: quay.ocp.banorte.com/base/cicd/jq
-  tags:
-    - qro
-  variables:
-    TARGET_ENV: "produccion"
-  script:
-    - chmod +x launch_environment.sh
-    - ./launch_environment.sh produccion
+create-child-pipeline:
+  stage: trigger
+
+  needs:
+    - generate-child-pipeline
+
+  trigger:
+    include:
+      - artifact: child.yml
+        job: generate-child-pipeline
+
+    strategy: depend
