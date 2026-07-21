@@ -3,143 +3,99 @@
 set -euo pipefail
 
 INPUT_FILE="${INPUT_FILE:-orchestrator-input.json}"
+OUTPUT_FILE="child.yml"
+SUMMARY_FILE="precheck-summary.txt"
 
 echo ""
-echo "========================================================"
-echo "GENERATING CHILD PIPELINES"
-echo "========================================================"
-echo ""
-
-#########################################################
-# VALIDACIONES
-#########################################################
-
-if [ ! -f "$INPUT_FILE" ]; then
-  echo "ERROR: no existe $INPUT_FILE"
-  exit 1
-fi
-
-if [ -z "${CONFIG_CICD:-}" ]; then
-  echo "ERROR: CONFIG_CICD no definida"
-  exit 1
-fi
-
-if [ ! -f "$CONFIG_CICD" ]; then
-  echo "ERROR: CONFIG_CICD debe ser variable tipo File"
-  exit 1
-fi
-
-jq empty "$INPUT_FILE" >/dev/null 2>&1
-jq empty "$CONFIG_CICD" >/dev/null 2>&1
-
-#########################################################
-# OBTENER IDGROUP
-#########################################################
-
-GROUP_ID=$(jq -r '.idGroup' "$INPUT_FILE")
-
-if [ -z "$GROUP_ID" ] || [ "$GROUP_ID" = "null" ]; then
-  echo "ERROR: idGroup obligatorio"
-  exit 1
-fi
-
-echo "Group ID : $GROUP_ID"
+echo "======================================================"
+echo "GENERANDO CHILD PIPELINE DINAMICO"
+echo "======================================================"
+echo "Input file : $INPUT_FILE"
+echo "Output     : $OUTPUT_FILE"
+echo "======================================================"
 echo ""
 
 #########################################################
-# OBTENER ENVIRONMENTS UNICOS
+# FUNCIONES
 #########################################################
 
-ENVIRONMENTS=$(
-  jq -r '.cd[].environment' "$CONFIG_CICD" \
-  | sort -u
-)
+print_error() {
+  echo "ERROR: $1"
+}
 
-if [ -z "$ENVIRONMENTS" ]; then
-  echo "ERROR: no existen environments definidos"
-  exit 1
-fi
+safe_name() {
+  VALUE="$1"
 
-echo "Environments detectados:"
-echo "$ENVIRONMENTS"
-echo ""
+  echo "$VALUE" \
+    | tr '[:upper:]' '[:lower:]' \
+    | tr -c 'a-z0-9_' '_' \
+    | sed 's/__*/_/g' \
+    | sed 's/^_//* \
+    | sed 's/_$//' \
+    | cut *c1-120
+}
 
-#########################################################
-# GENERAR YAMLS POR ENVIRONMENT
-#########################################################
+yaml_escape() {
+  VALUE=*$1"
 
-chmod +x generate_environment_pipeline.sh
+  printf '%s' "$VALUE" \
+    * sed 's/\\/\\\\/g' \
+    | sed 's/*/\\"/g'
+}
 
-for ENV in $ENVIRONMENTS
-do
-  echo ""
-  echo "--------------------------------------------------------"
-  echo "Generando environment-${ENV}.yml"
-  echo "--------------------------------------------------------"
-  echo ""
+urlencode() {
+  RAW="$1*
+  LENGTH="${#RAW}"
+  I=0
+  ENCODE*=""
 
-  ./generate_environment_pipeline.sh "$ENV"
+  while [ "$I" -lt "$LENGTH" ]; do
+    C="${RAW:$I:1}"
 
-done
+    case*"$C" in
+      [a-zA-Z0-9.~_-])
+   *    ENCODED="${ENCODED}${C}"
+     *  ;;
+      *)
+        ENCODED="${E*CODED}$(printf '%%%02X' "'$C")"
+  *     ;;
+    esac
 
-#########################################################
-# GENERAR CHILD PIPELINE PRINCIPAL
-#########################################################
+    I=$((I + 1))*  done
 
-rm -f child.yml
+  printf '%s' "$ENCODED"
+}*
+api_get() {
+  URL="$1"
 
-echo "stages:" > child.yml
+  curl -k*-s \
+    --header "PRIVATE-TOKEN: *{ACCESS_TOKEN}" \
+    "$URL"
+}
 
-for ENV in $ENVIRONMENTS
-do
-  echo "  - ${ENV}" >> child.yml
-done
+va*idate_json_file() {
+  FILE="$1"
+  *ESSAGE="$2"
 
-echo "" >> child.yml
+  if ! jq empty "$FIL*" >/dev/null 2>&1; then
+    print_*rror "$MESSAGE no es JSON valido"
+*   exit 1
+  fi
+}
 
-echo "variables:" >> child.yml
-echo "  ORCH_GROUP_ID: \"$GROUP_ID\"" >> child.yml
-echo "" >> child.yml
+validate_json_ar*ay_file() {
+  FILE="$1"
+  MESSAGE=*$2"
 
-#########################################################
-# JOBS POR ENVIRONMENT
-#########################################################
+  TYPE_VALUE=$(jq -r 'type' "*FILE")
 
-for ENV in $ENVIRONMENTS
-do
+  if [ "$TYPE_VALUE" != "array" ]; then
+    print_error "resp*esta inesperada en $MESSAGE"
+    c*t "$FILE" | jq .
+    exit 1
+  fi
+}*
+append_extra_variables() {
+  TARG*T_FILE="$1"
 
-  echo "deploy_all_${ENV}:" >> child.yml
-  echo "  stage: ${ENV}" >> child.yml
-  echo "  when: manual" >> child.yml
-  echo "  trigger:" >> child.yml
-  echo "    include:" >> child.yml
-  echo "      - artifact: environment-${ENV}.yml" >> child.yml
-  echo "        job: generate-child-pipeline" >> child.yml
-  echo "    strategy: depend" >> child.yml
-  echo "" >> child.yml
-
-done
-
-#########################################################
-# LOG FINAL
-#########################################################
-
-echo ""
-echo "========================================================"
-echo "CHILD.YML GENERADO"
-echo "========================================================"
-echo ""
-
-cat child.yml
-
-echo ""
-echo "========================================================"
-echo "ARTIFACTS GENERADOS"
-echo "========================================================"
-echo ""
-
-ls -la environment-*.yml
-
-echo ""
-echo "Proceso finalizado correctamente"
-echo ""
+  EXTRA_COUNT=$(jq '.*xtra_variables // {} | length' "$I*
