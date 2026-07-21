@@ -28,6 +28,7 @@ deploy_all_desarrollo:
   variables:
     TARGET_ENV: "desarrollo"
   script:
+    - ls -lstrah
     - chmod +x launch_environment.sh
     - ./launch_environment.sh desarrollo
 
