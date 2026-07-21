@@ -1,37 +1,37 @@
 stages:
-  - prepare
-  - trigger
+  - desarrollo
+  - laboratorio
+  - qa
+  - produccion
 
-variables:
-  INPUT_FILE: orchestrator-input.json
-
-generate-child-pipeline:
-  image: quay.ocp.banorte.com/base/jq-git-oc
-  stage: prepare
-
-  tags:
-    - qro
-
-  script:
-    - chmod +x generate_child_pipeline.sh
-    - chmod +x generate_environment_pipeline.sh
-    - ./generate_child_pipeline.sh
-
-  artifacts:
-    expire_in: 1 day
-    paths:
-      - child.yml
-      - environment-*.yml
-
-create-child-pipeline:
-  stage: trigger
-
-  needs:
-    - generate-child-pipeline
-
+deploy_all_desarrollo:
+  stage: desarrollo
   trigger:
     include:
-      - artifact: child.yml
+      - artifact: environment-desarrollo.yml
         job: generate-child-pipeline
+    strategy: depend
 
+deploy_all_laboratorio:
+  stage: laboratorio
+  trigger:
+    include:
+      - artifact: environment-laboratorio.yml
+        job: generate-child-pipeline
+    strategy: depend
+
+deploy_all_qa:
+  stage: qa
+  trigger:
+    include:
+      - artifact: environment-qa.yml
+        job: generate-child-pipeline
+    strategy: depend
+
+deploy_all_produccion:
+  stage: produccion
+  trigger:
+    include:
+      - artifact: environment-produccion.yml
+        job: generate-child-pipeline
     strategy: depend

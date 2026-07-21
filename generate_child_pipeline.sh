@@ -1,47 +1,81 @@
 #!/usr/bin/env bash
 
-set -e
+set -euo pipefail
 
 INPUT_FILE="${INPUT_FILE:-orchestrator-input.json}"
 
 echo ""
-echo "====================================================="
+echo "========================================================"
 echo "GENERATING CHILD PIPELINES"
-echo "====================================================="
+echo "========================================================"
 echo ""
 
-[ -f "$INPUT_FILE" ] || {
-  echo "ERROR no existe $INPUT_FILE"
-  exit 1
-}
+#########################################################
+# VALIDACIONES
+#########################################################
 
-[ -f "$CONFIG_CICD" ] || {
-  echo "ERROR CONFIG_CICD debe ser File Variable"
+if [ ! -f "$INPUT_FILE" ]; then
+  echo "ERROR: no existe $INPUT_FILE"
   exit 1
-}
+fi
 
-jq empty "$INPUT_FILE" >/dev/null
-jq empty "$CONFIG_CICD" >/dev/null
+if [ -z "${CONFIG_CICD:-}" ]; then
+  echo "ERROR: CONFIG_CICD no definida"
+  exit 1
+fi
+
+if [ ! -f "$CONFIG_CICD" ]; then
+  echo "ERROR: CONFIG_CICD debe ser variable tipo File"
+  exit 1
+fi
+
+jq empty "$INPUT_FILE" >/dev/null 2>&1
+jq empty "$CONFIG_CICD" >/dev/null 2>&1
+
+#########################################################
+# OBTENER IDGROUP
+#########################################################
 
 GROUP_ID=$(jq -r '.idGroup' "$INPUT_FILE")
 
 if [ -z "$GROUP_ID" ] || [ "$GROUP_ID" = "null" ]; then
-  echo "ERROR idGroup obligatorio"
+  echo "ERROR: idGroup obligatorio"
   exit 1
 fi
 
+echo "Group ID : $GROUP_ID"
+echo ""
+
 #########################################################
-# GENERAR YAML POR ENVIRONMENT
+# OBTENER ENVIRONMENTS UNICOS
+#########################################################
+
+ENVIRONMENTS=$(
+  jq -r '.cd[].environment' "$CONFIG_CICD" \
+  | sort -u
+)
+
+if [ -z "$ENVIRONMENTS" ]; then
+  echo "ERROR: no existen environments definidos"
+  exit 1
+fi
+
+echo "Environments detectados:"
+echo "$ENVIRONMENTS"
+echo ""
+
+#########################################################
+# GENERAR YAMLS POR ENVIRONMENT
 #########################################################
 
 chmod +x generate_environment_pipeline.sh
 
-jq -r '.cd[].environment' "$CONFIG_CICD" |
-while read ENV
+for ENV in $ENVIRONMENTS
 do
-
   echo ""
+  echo "--------------------------------------------------------"
   echo "Generando environment-${ENV}.yml"
+  echo "--------------------------------------------------------"
   echo ""
 
   ./generate_environment_pipeline.sh "$ENV"
@@ -49,15 +83,14 @@ do
 done
 
 #########################################################
-# GENERAR CHILD.YML
+# GENERAR CHILD PIPELINE PRINCIPAL
 #########################################################
 
 rm -f child.yml
 
 echo "stages:" > child.yml
 
-jq -r '.cd[].environment' "$CONFIG_CICD" |
-while read ENV
+for ENV in $ENVIRONMENTS
 do
   echo "  - ${ENV}" >> child.yml
 done
@@ -69,44 +102,40 @@ echo "  ORCH_GROUP_ID: \"$GROUP_ID\"" >> child.yml
 echo "" >> child.yml
 
 #########################################################
-# JOB POR ENVIRONMENT
+# JOBS POR ENVIRONMENT
 #########################################################
 
-jq -r '.cd[].environment' "$CONFIG_CICD" |
-while read ENV
+for ENV in $ENVIRONMENTS
 do
-
-  BRANCH=$(jq -r \
-    --arg env "$ENV" \
-    '.cd[]
-     | select(.environment==$env)
-     | .branch' \
-     "$CONFIG_CICD" | head -n1)
 
   echo "deploy_all_${ENV}:" >> child.yml
   echo "  stage: ${ENV}" >> child.yml
   echo "  when: manual" >> child.yml
-
   echo "  trigger:" >> child.yml
   echo "    include:" >> child.yml
   echo "      - artifact: environment-${ENV}.yml" >> child.yml
   echo "        job: generate-child-pipeline" >> child.yml
   echo "    strategy: depend" >> child.yml
-
   echo "" >> child.yml
 
 done
 
-echo ""
-echo "====================================================="
-echo "CHILD.YML GENERADO"
-echo "====================================================="
-cat child.yml
-echo "====================================================="
-echo ""
+#########################################################
+# LOG FINAL
+#########################################################
 
 echo ""
-echo "Artifacts generados:"
+echo "========================================================"
+echo "CHILD.YML GENERADO"
+echo "========================================================"
+echo ""
+
+cat child.yml
+
+echo ""
+echo "========================================================"
+echo "ARTIFACTS GENERADOS"
+echo "========================================================"
 echo ""
 
 ls -la environment-*.yml
