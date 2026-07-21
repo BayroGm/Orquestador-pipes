@@ -11,9 +11,8 @@ generate-child-pipeline:
   tags:
     - qro
   script:
-    - bash --version
     - echo "======================================================"
-    - echo "Generando child pipeline dinamico por environment"
+    - echo "Generando child pipeline dinamico por environment y cluster"
     - echo "======================================================"
     - chmod +x generate_child_pipeline.sh
     - ./generate_child_pipeline.sh

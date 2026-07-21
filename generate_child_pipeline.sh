@@ -6,23 +6,12 @@ INPUT_FILE="${INPUT_FILE:-orchestrator-input.json}"
 OUTPUT_FILE="child.yml"
 SUMMARY_FILE="precheck-summary.txt"
 
-echo ""
-echo "======================================================"
-echo "GENERANDO CHILD PIPELINE DINAMICO"
-echo "======================================================"
-echo "Input file : $INPUT_FILE"
-echo "Output     : $OUTPUT_FILE"
-echo "======================================================"
-echo ""
-
 print_error() {
   echo "ERROR: $1"
 }
 
 safe_name() {
-  VALUE="${1:-}"
-
-  printf '%s' "$VALUE" \
+  printf '%s' "${1:-}" \
     | tr '[:upper:]' '[:lower:]' \
     | tr -c 'a-z0-9_' '_' \
     | sed 's/__*/_/g' \
@@ -32,24 +21,19 @@ safe_name() {
 }
 
 yaml_escape() {
-  VALUE="${1:-}"
-
-  printf '%s' "$VALUE" \
+  printf '%s' "${1:-}" \
     | sed 's/\\/\\\\/g' \
     | sed 's/"/\\"/g'
 }
 
 urlencode_branch() {
-  VALUE="${1:-}"
-  printf '%s' "$VALUE" | sed 's#/#%2F#g'
+  printf '%s' "${1:-}" | sed 's#/#%2F#g'
 }
 
 api_get() {
-  URL="$1"
-
   curl -k -s \
     --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
-    "$URL"
+    "$1"
 }
 
 validate_json_file() {
@@ -84,11 +68,26 @@ append_extra_variables() {
     jq -r '.extra_variables // {} | to_entries[] | "\(.key)|\(.value)"' "$INPUT_FILE" |
     while IFS='|' read -r EXTRA_KEY EXTRA_VALUE
     do
-      SAFE_EXTRA_VALUE=$(yaml_escape "$EXTRA_VALUE")
-      echo "    ${EXTRA_KEY}: \"${SAFE_EXTRA_VALUE}\"" >> "$TARGET_FILE"
+      echo "    ${EXTRA_KEY}: \"$(yaml_escape "$EXTRA_VALUE")\"" >> "$TARGET_FILE"
     done
   fi
 }
+
+yaml_script_echo() {
+  TARGET_FILE="$1"
+  MESSAGE="$2"
+
+  echo "    - 'echo \"$(yaml_escape "$MESSAGE")\"'" >> "$TARGET_FILE"
+}
+
+echo ""
+echo "======================================================"
+echo "GENERANDO CHILD PIPELINE DINAMICO POR ENVIRONMENT Y CLUSTER"
+echo "======================================================"
+echo "Input file : $INPUT_FILE"
+echo "Output     : $OUTPUT_FILE"
+echo "======================================================"
+echo ""
 
 #########################################################
 # VALIDACIONES BASE
@@ -133,7 +132,6 @@ fi
 
 MODE=$(jq -r '.mode // "include"' "$INPUT_FILE")
 DRY_RUN=$(jq -r '.dryRun // false' "$INPUT_FILE")
-WHEN_MODE=$(jq -r '.when // "manual"' "$INPUT_FILE")
 STRATEGY_MODE=$(jq -r '.strategy // "depend"' "$INPUT_FILE")
 
 if [ "$MODE" != "include" ] && [ "$MODE" != "exclude" ] && [ "$MODE" != "all" ]; then
@@ -142,22 +140,15 @@ if [ "$MODE" != "include" ] && [ "$MODE" != "exclude" ] && [ "$MODE" != "all" ];
   exit 1
 fi
 
-if [ "$WHEN_MODE" != "manual" ] && [ "$WHEN_MODE" != "on_success" ] && [ "$WHEN_MODE" != "always" ]; then
-  print_error "when invalido: $WHEN_MODE"
-  echo "Valores permitidos: manual, on_success, always"
-  exit 1
-fi
-
 if [ "$STRATEGY_MODE" != "depend" ]; then
   print_error "strategy invalida: $STRATEGY_MODE"
-  echo "Valor requerido para trazabilidad: depend"
+  echo "Valor requerido: depend"
   exit 1
 fi
 
 echo "idGroup  : $GROUP_ID"
 echo "mode     : $MODE"
 echo "dryRun   : $DRY_RUN"
-echo "when     : $WHEN_MODE"
 echo "strategy : $STRATEGY_MODE"
 echo ""
 
@@ -380,12 +371,29 @@ touch projects_valid.ndjson
 touch projects_missing_branch.ndjson
 
 echo "stages:" > "$OUTPUT_FILE"
+echo "  - control" >> "$OUTPUT_FILE"
 
 while read -r ENV
 do
   SAFE_ENV_STAGE=$(safe_name "$ENV")
-  echo "  - gate_${SAFE_ENV_STAGE}" >> "$OUTPUT_FILE"
-  echo "  - ${SAFE_ENV_STAGE}" >> "$OUTPUT_FILE"
+
+  rm -f "clusters_${SAFE_ENV_STAGE}.lst"
+
+  jq -r \
+    --arg env "$ENV" \
+    '.cd[] | select(.environment==$env) | .clusters[]?.name' \
+    "$CONFIG_CICD" | sort -u > "clusters_${SAFE_ENV_STAGE}.lst"
+
+  if [ ! -s "clusters_${SAFE_ENV_STAGE}.lst" ]; then
+    echo "sin_cluster" > "clusters_${SAFE_ENV_STAGE}.lst"
+  fi
+
+  while read -r CLUSTER_NAME
+  do
+    SAFE_CLUSTER=$(safe_name "$CLUSTER_NAME")
+    echo "  - ${SAFE_ENV_STAGE}_${SAFE_CLUSTER}" >> "$OUTPUT_FILE"
+  done < "clusters_${SAFE_ENV_STAGE}.lst"
+
 done < environments.lst
 
 echo "" >> "$OUTPUT_FILE"
@@ -424,20 +432,14 @@ do
 
   ENV_APPS_COUNT=$(wc -l < env_apps.lst | tr -d ' ')
 
-  CLUSTERS=$(jq -r \
-    --arg env "$TARGET_ENV" \
-    '.cd[] | select(.environment==$env) | .clusters[]?.name' \
-    "$CONFIG_CICD" | paste -sd ',' -)
-
-  if [ -z "$CLUSTERS" ]; then
-    CLUSTERS="N/A"
+  if [ ! -s "clusters_${SAFE_ENV}.lst" ]; then
+    echo "sin_cluster" > "clusters_${SAFE_ENV}.lst"
   fi
 
   echo ""
   echo "======================================================"
   echo "Procesando environment: $TARGET_ENV"
   echo "Branch                : $BRANCH"
-  echo "Clusters              : $CLUSTERS"
   echo "Apps declaradas        : $ENV_APPS_COUNT"
   echo "======================================================"
   echo ""
@@ -505,14 +507,11 @@ do
   done
 
   SELECTED=$(wc -l < "projects_selected_${SAFE_ENV}.ndjson" | tr -d ' ')
-
-  echo "Proyectos seleccionados para $TARGET_ENV: $SELECTED"
+  BRANCH_ENC=$(urlencode_branch "$BRANCH")
 
   #########################################################
   # VALIDAR RAMA
   #########################################################
-
-  BRANCH_ENC=$(urlencode_branch "$BRANCH")
 
   if [ "$SELECTED" != "0" ]; then
     cat "projects_selected_${SAFE_ENV}.ndjson" |
@@ -578,95 +577,104 @@ do
   echo "Environment=$TARGET_ENV Selected=$SELECTED Valid=$VALID MissingBranch=$MISSING" >> "$SUMMARY_FILE"
 
   #########################################################
-  # GATE POR ENVIRONMENT
+  # GATE INDEPENDIENTE
   #########################################################
 
   echo "gate_${SAFE_ENV}:" >> "$OUTPUT_FILE"
-  echo "  stage: gate_${SAFE_ENV}" >> "$OUTPUT_FILE"
+  echo "  stage: control" >> "$OUTPUT_FILE"
   echo "  when: manual" >> "$OUTPUT_FILE"
-  echo "  allow_failure: false" >> "$OUTPUT_FILE"
+  echo "  allow_failure: true" >> "$OUTPUT_FILE"
   echo "  image: quay.ocp.banorte.com/base/jq-git-oc" >> "$OUTPUT_FILE"
   echo "  tags:" >> "$OUTPUT_FILE"
   echo "    - qro" >> "$OUTPUT_FILE"
   echo "  script:" >> "$OUTPUT_FILE"
-  echo "    - echo \"======================================================\"" >> "$OUTPUT_FILE"
-  echo "    - echo \"Ejecutando pipeline de ${TARGET_ENV}\"" >> "$OUTPUT_FILE"
-  echo "    - echo \"======================================================\"" >> "$OUTPUT_FILE"
-  echo "    - echo \"Proyecto orquestador :\$CI_PROJECT_PATH\"" >> "$OUTPUT_FILE"
-  echo "    - echo \"Rama orquestador     :\$CI_COMMIT_REF_NAME\"" >> "$OUTPUT_FILE"
-  echo "    - echo \"Environment          :${TARGET_ENV}\"" >> "$OUTPUT_FILE"
-  echo "    - echo \"Branch target        :${BRANCH}\"" >> "$OUTPUT_FILE"
-  echo "    - echo \"Grupo padre          :${GROUP_NAME}\"" >> "$OUTPUT_FILE"
-  echo "    - echo \"idGroup              :${GROUP_ID}\"" >> "$OUTPUT_FILE"
-  echo "    - echo \"Subgrupos AP         :${AP_GROUPS_COUNT}\"" >> "$OUTPUT_FILE"
-  echo "    - echo \"Proyectos encontrados:${TOTAL_PROJECTS}\"" >> "$OUTPUT_FILE"
-  echo "    - echo \"Proyectos seleccion. :${SELECTED}\"" >> "$OUTPUT_FILE"
-  echo "    - echo \"Proyectos validos    :${VALID}\"" >> "$OUTPUT_FILE"
-  echo "    - echo \"Sin rama             :${MISSING}\"" >> "$OUTPUT_FILE"
-  echo "    - echo \"Pipeline ID          :\$CI_PIPELINE_ID\"" >> "$OUTPUT_FILE"
-  echo "    - echo \"URL Pipeline         :\$CI_PIPELINE_URL\"" >> "$OUTPUT_FILE"
-  echo "    - echo \"======================================================\"" >> "$OUTPUT_FILE"
+
+  yaml_script_echo "$OUTPUT_FILE" "======================================================"
+  yaml_script_echo "$OUTPUT_FILE" "Ejecutando pipeline de $TARGET_ENV"
+  yaml_script_echo "$OUTPUT_FILE" "======================================================"
+  yaml_script_echo "$OUTPUT_FILE" "Environment : $TARGET_ENV"
+  yaml_script_echo "$OUTPUT_FILE" "Branch target : $BRANCH"
+  yaml_script_echo "$OUTPUT_FILE" "Grupo padre : $GROUP_NAME"
+  yaml_script_echo "$OUTPUT_FILE" "idGroup : $GROUP_ID"
+  yaml_script_echo "$OUTPUT_FILE" "Subgrupos AP : $AP_GROUPS_COUNT"
+  yaml_script_echo "$OUTPUT_FILE" "Proyectos encontrados : $TOTAL_PROJECTS"
+  yaml_script_echo "$OUTPUT_FILE" "Proyectos seleccionados : $SELECTED"
+  yaml_script_echo "$OUTPUT_FILE" "Proyectos validos : $VALID"
+  yaml_script_echo "$OUTPUT_FILE" "Sin rama : $MISSING"
+  yaml_script_echo "$OUTPUT_FILE" "Pipeline ID : \$CI_PIPELINE_ID"
+  yaml_script_echo "$OUTPUT_FILE" "URL Pipeline : \$CI_PIPELINE_URL"
+  yaml_script_echo "$OUTPUT_FILE" "======================================================"
+
   echo "" >> "$OUTPUT_FILE"
 
   #########################################################
-  # SIN PROYECTOS VALIDOS
+  # TRIGGER JOBS POR CLUSTER
   #########################################################
 
   if [ "$VALID" = "0" ]; then
-    echo "no_projects_${SAFE_ENV}:" >> "$OUTPUT_FILE"
-    echo "  stage: ${SAFE_ENV}" >> "$OUTPUT_FILE"
-    echo "  needs:" >> "$OUTPUT_FILE"
-    echo "    - gate_${SAFE_ENV}" >> "$OUTPUT_FILE"
-    echo "  image: quay.ocp.banorte.com/base/jq-git-oc" >> "$OUTPUT_FILE"
-    echo "  tags:" >> "$OUTPUT_FILE"
-    echo "    - qro" >> "$OUTPUT_FILE"
-    echo "  script:" >> "$OUTPUT_FILE"
-    echo "    - echo \"No hay proyectos con rama ${BRANCH} para environment ${TARGET_ENV}\"" >> "$OUTPUT_FILE"
-    echo "" >> "$OUTPUT_FILE"
-  else
-
-    #########################################################
-    # TRIGGER JOBS POR PROYECTO
-    #########################################################
-
-    cat "projects_valid_${SAFE_ENV}.ndjson" |
-    jq -r '. | "\(.id)|\(.path)|\(.path_with_namespace)|\(.ap_group_path)"' |
-    while IFS='|' read -r PROJECT_ID PROJECT_PATH PROJECT_FULL_PATH AP_GROUP_PATH
+    while read -r CLUSTER_NAME
     do
-      SAFE_PROJECT=$(safe_name "$PROJECT_PATH")
-      SAFE_JOB=$(safe_name "trigger_${TARGET_ENV}_${PROJECT_ID}_${SAFE_PROJECT}")
+      SAFE_CLUSTER=$(safe_name "$CLUSTER_NAME")
+      STAGE_NAME="${SAFE_ENV}_${SAFE_CLUSTER}"
 
-      echo "${SAFE_JOB}:" >> "$OUTPUT_FILE"
-      echo "  stage: ${SAFE_ENV}" >> "$OUTPUT_FILE"
-      echo "  needs:" >> "$OUTPUT_FILE"
-      echo "    - gate_${SAFE_ENV}" >> "$OUTPUT_FILE"
-      echo "  variables:" >> "$OUTPUT_FILE"
-      echo "    ORCH_ENV: \"$(yaml_escape "$TARGET_ENV")\"" >> "$OUTPUT_FILE"
-      echo "    ORCH_BRANCH: \"$(yaml_escape "$BRANCH")\"" >> "$OUTPUT_FILE"
-      echo "    ORCH_GROUP_ID: \"$(yaml_escape "$GROUP_ID")\"" >> "$OUTPUT_FILE"
-      echo "    ORCH_GROUP_NAME: \"$(yaml_escape "$GROUP_NAME")\"" >> "$OUTPUT_FILE"
-      echo "    ORCH_AP_GROUP: \"$(yaml_escape "$AP_GROUP_PATH")\"" >> "$OUTPUT_FILE"
-      echo "    ORCH_PROJECT_ID: \"$(yaml_escape "$PROJECT_ID")\"" >> "$OUTPUT_FILE"
-      echo "    ORCH_PROJECT_NAME: \"$(yaml_escape "$PROJECT_PATH")\"" >> "$OUTPUT_FILE"
-      echo "    ORCH_PROJECT_PATH: \"$(yaml_escape "$PROJECT_FULL_PATH")\"" >> "$OUTPUT_FILE"
-      echo "    ORCH_PARENT_PIPELINE_ID: \"\$CI_PIPELINE_ID\"" >> "$OUTPUT_FILE"
-      echo "    ORCH_PARENT_PIPELINE_URL: \"\$CI_PIPELINE_URL\"" >> "$OUTPUT_FILE"
+      echo "no_projects_${STAGE_NAME}:" >> "$OUTPUT_FILE"
+      echo "  stage: ${STAGE_NAME}" >> "$OUTPUT_FILE"
+      echo "  image: quay.ocp.banorte.com/base/jq-git-oc" >> "$OUTPUT_FILE"
+      echo "  tags:" >> "$OUTPUT_FILE"
+      echo "    - qro" >> "$OUTPUT_FILE"
+      echo "  script:" >> "$OUTPUT_FILE"
 
-      append_extra_variables "$OUTPUT_FILE"
+      yaml_script_echo "$OUTPUT_FILE" "No hay proyectos con rama $BRANCH para environment $TARGET_ENV cluster $CLUSTER_NAME"
 
-      echo "  trigger:" >> "$OUTPUT_FILE"
-      echo "    project: \"$(yaml_escape "$PROJECT_FULL_PATH")\"" >> "$OUTPUT_FILE"
-      echo "    branch: \"$(yaml_escape "$BRANCH")\"" >> "$OUTPUT_FILE"
-      echo "    strategy: depend" >> "$OUTPUT_FILE"
       echo "" >> "$OUTPUT_FILE"
 
-      echo "Trigger generado:"
-      echo "  Proyecto    : $PROJECT_PATH"
-      echo "  Rama        : $BRANCH"
-      echo "  Environment : $TARGET_ENV"
-      echo "  Grupo AP    : $AP_GROUP_PATH"
-      echo ""
-    done
+    done < "clusters_${SAFE_ENV}.lst"
+  else
+    while read -r CLUSTER_NAME
+    do
+      SAFE_CLUSTER=$(safe_name "$CLUSTER_NAME")
+      STAGE_NAME="${SAFE_ENV}_${SAFE_CLUSTER}"
+
+      cat "projects_valid_${SAFE_ENV}.ndjson" |
+      jq -r '. | "\(.id)|\(.path)|\(.path_with_namespace)|\(.ap_group_path)"' |
+      while IFS='|' read -r PROJECT_ID PROJECT_PATH PROJECT_FULL_PATH AP_GROUP_PATH
+      do
+        SAFE_PROJECT=$(safe_name "$PROJECT_PATH")
+        SAFE_JOB=$(safe_name "trigger_${TARGET_ENV}_${CLUSTER_NAME}_${PROJECT_ID}_${SAFE_PROJECT}")
+
+        echo "${SAFE_JOB}:" >> "$OUTPUT_FILE"
+        echo "  stage: ${STAGE_NAME}" >> "$OUTPUT_FILE"
+        echo "  variables:" >> "$OUTPUT_FILE"
+        echo "    ORCH_ENV: \"$(yaml_escape "$TARGET_ENV")\"" >> "$OUTPUT_FILE"
+        echo "    ORCH_CLUSTER: \"$(yaml_escape "$CLUSTER_NAME")\"" >> "$OUTPUT_FILE"
+        echo "    ORCH_BRANCH: \"$(yaml_escape "$BRANCH")\"" >> "$OUTPUT_FILE"
+        echo "    ORCH_GROUP_ID: \"$(yaml_escape "$GROUP_ID")\"" >> "$OUTPUT_FILE"
+        echo "    ORCH_GROUP_NAME: \"$(yaml_escape "$GROUP_NAME")\"" >> "$OUTPUT_FILE"
+        echo "    ORCH_AP_GROUP: \"$(yaml_escape "$AP_GROUP_PATH")\"" >> "$OUTPUT_FILE"
+        echo "    ORCH_PROJECT_ID: \"$(yaml_escape "$PROJECT_ID")\"" >> "$OUTPUT_FILE"
+        echo "    ORCH_PROJECT_NAME: \"$(yaml_escape "$PROJECT_PATH")\"" >> "$OUTPUT_FILE"
+        echo "    ORCH_PROJECT_PATH: \"$(yaml_escape "$PROJECT_FULL_PATH")\"" >> "$OUTPUT_FILE"
+        echo "    ORCH_PARENT_PIPELINE_ID: \"\$CI_PIPELINE_ID\"" >> "$OUTPUT_FILE"
+        echo "    ORCH_PARENT_PIPELINE_URL: \"\$CI_PIPELINE_URL\"" >> "$OUTPUT_FILE"
+
+        append_extra_variables "$OUTPUT_FILE"
+
+        echo "  trigger:" >> "$OUTPUT_FILE"
+        echo "    project: \"$(yaml_escape "$PROJECT_FULL_PATH")\"" >> "$OUTPUT_FILE"
+        echo "    branch: \"$(yaml_escape "$BRANCH")\"" >> "$OUTPUT_FILE"
+        echo "    strategy: depend" >> "$OUTPUT_FILE"
+        echo "" >> "$OUTPUT_FILE"
+
+        echo "Trigger generado:"
+        echo "  Proyecto    : $PROJECT_PATH"
+        echo "  Rama        : $BRANCH"
+        echo "  Environment : $TARGET_ENV"
+        echo "  Cluster     : $CLUSTER_NAME"
+        echo "  Grupo AP    : $AP_GROUP_PATH"
+        echo ""
+      done
+
+    done < "clusters_${SAFE_ENV}.lst"
   fi
 
 done < environments.lst
