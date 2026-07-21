@@ -4,8 +4,6 @@ stages:
 
 variables:
   INPUT_FILE: "orchestrator-input.json"
-  CD_FILE: "cd.json"
-
 generate-projects-pipeline:
   image: quay.ocp.banorte.com/base/cicd/jq
   stage: prepare
@@ -17,9 +15,9 @@ generate-projects-pipeline:
     - echo "API=$CI_API_V4_URL"
 
     - test -f "$INPUT_FILE" || (echo "ERROR no existe $INPUT_FILE" && exit 1)
-    - test -f "$CD_FILE" || (echo "ERROR no existe $CD_FILE" && exit 1)
+    - test -f "$CONFIG_CICD" || (echo "ERROR no existe $CONFIG_CICD" && exit 1)
     - jq empty "$INPUT_FILE" || (echo "ERROR $INPUT_FILE no es JSON valido" && exit 1)
-    - jq empty "$CD_FILE" || (echo "ERROR $CD_FILE no es JSON valido" && exit 1)
+    - jq empty "$CONFIG_CICD" || (echo "ERROR $CONFIG_CICD no es JSON valido" && exit 1)
 
     - GROUP_PATH=$(jq -r '.group' "$INPUT_FILE")
     - BRANCH=$(jq -r '.branch' "$INPUT_FILE")
@@ -33,10 +31,10 @@ generate-projects-pipeline:
     - echo "WHEN=$WHEN"
     - echo "STRATEGY=$STRATEGY"
 
-    - ENV_NAME=$(jq -r --arg br "$BRANCH" '.cd[] | select(.branch==$br) | .environment' "$CD_FILE" | head -n1)
-    - if [ -z "$ENV_NAME" ] || [ "$ENV_NAME" = "null" ]; then echo "ERROR no hay environment para branch=$BRANCH en $CD_FILE"; exit 1; fi
+    - ENV_NAME=$(jq -r --arg br "$BRANCH" '.cd[] | select(.branch==$br) | .environment' "$CONFIG_CICD" | head -n1)
+    - if [ -z "$ENV_NAME" ] || [ "$ENV_NAME" = "null" ]; then echo "ERROR no hay environment para branch=$BRANCH en $CONFIG_CICD"; exit 1; fi
 
-    - CLUSTERS=$(jq -r --arg br "$BRANCH" '.cd[] | select(.branch==$br) | .clusters[].name' "$CD_FILE" | paste -sd "," -)
+    - CLUSTERS=$(jq -r --arg br "$BRANCH" '.cd[] | select(.branch==$br) | .clusters[].name' "$CONFIG_CICD" | paste -sd "," -)
     - echo "ENV_NAME=$ENV_NAME"
     - echo "CLUSTERS=$CLUSTERS"
 
@@ -54,7 +52,7 @@ generate-projects-pipeline:
     - |
       while : ; do
         URL="$CI_API_V4_URL/groups/$GROUP_ID/projects?include_subgroups=true&per_page=100&page=$PAGE&archived=false"
-        echo "Consultando pagina $PAGE: $URL"
+        echo "Consultando pagina $PAGE:$URL"
 
         PART=$(curl -k -s --header "PRIVATE-TOKEN:$ACCESS_TOKEN" "$URL")
         echo "$PART" | jq empty || (echo "ERROR respuesta invalida consultando proyectos" && echo "$PART" && exit 1)
@@ -172,7 +170,7 @@ generate-projects-pipeline:
         JOB="trigger_${ENV_NAME}_${PNAME}"
         JOB=$(echo "$JOB" | tr -c 'A-Za-z0-9_' '_' | cut -c1-63)
 
-        echo "Generando job: $JOB project_id=$PID branch=$BRANCH"
+        echo "Generando job:$JOB project_id=$PID branch=$BRANCH"
 
         echo "${JOB}:" >> child.yml
         echo "  stage: trigger" >> child.yml
