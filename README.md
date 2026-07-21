@@ -1,93 +1,227 @@
-# Daniel_lab
+Actúa como Arquitecto DevSecOps Senior experto en GitLab Ultimate, GitLab CI/CD, Child Pipelines, Dynamic Pipelines, OpenShift, Kubernetes, DevSecOps Governance y plataformas empresariales con más de 15 años de experiencia.
 
+Necesito que documentes y expliques la solución actual del Orquestador de Child Pipelines por Environment implementada sobre GitLab CI.
 
+# Contexto
 
-## Getting started
+Actualmente administramos cientos de aplicaciones distribuidas en múltiples grupos y subgrupos GitLab.
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+Necesitamos ejecutar despliegues masivos de componentes agrupados por environment sin perder trazabilidad, visibilidad ni gobierno.
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+La solución utiliza:
 
-## Add your files
+- Parent Pipeline
+- Dynamic Child Pipelines
+- Trigger Jobs
+- Strategy: depend
+- Configuración centralizada mediante YAML
+- GitLab API
+- jq
+- Bash
+- GitLab Ultimate
 
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+# Objetivo Principal
 
-```
-cd existing_repo
-git remote add origin https://lnxocpgit1.dev.ocp.banorte.com:5443/devsecops/operacion/daniel_lab.git
-git branch -M main
-git push -uf origin main
-```
+Permitir que un usuario seleccione un Environment completo para ejecutar despliegues coordinados.
 
-## Integrate with your tools
+Ejemplos:
 
-* [Set up project integrations](https://lnxocpgit1.dev.ocp.banorte.com:5443/devsecops/operacion/daniel_lab/-/settings/integrations)
+- Desarrollo
+- Laboratorio
+- QA
+- Certificación
+- Producción
 
-## Collaborate with your team
+En lugar de lanzar cientos de pipelines manualmente.
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+# Problema que resuelve
 
-## Test and Deploy
+Actualmente:
 
-Use the built-in continuous integration in GitLab.
+- Cada proyecto tiene su propio pipeline.
+- No existe visibilidad unificada por ambiente.
+- Es difícil saber qué aplicaciones forman parte de un environment.
+- Los despliegues masivos generan muchos pipelines independientes.
+- No existe agrupamiento visual por environment.
+- Es complicado coordinar liberaciones.
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+# Solución Implementada
 
-***
+El Parent Pipeline:
 
-# Editing this README
+1. Lee un archivo CONFIG_CICD.
+2. Obtiene el idGroup del proyecto donde se ejecuta.
+3. Consulta GitLab API.
+4. Genera dinámicamente Child Pipelines.
+5. Agrupa componentes por Environment.
+6. Genera un Child Pipeline por Environment.
+7. Cada Child Pipeline genera Trigger Jobs para cada aplicación.
+8. Los Trigger Jobs ejecutan los pipelines reales de cada repositorio.
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+# Restricciones Técnicas
 
-## Suggestions for a good README
+- idGroup es obligatorio.
+- No utilizar group proveniente del YAML.
+- El grupo debe obtenerse del proyecto ejecutor.
+- Buscar únicamente subgrupos AP*.
+- Compatible con GitLab On-Premise.
+- Compatible con jq 1.4.
+- No usar jq --slurpfile.
+- No depender de funcionalidades nuevas de jq.
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+# Archivo de Configuración
 
-## Name
-Choose a self-explaining name for your project.
+El archivo CONFIG_CICD contiene:
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+Environment:
+  Aplicaciones:
+     Proyecto GitLab
+     Rama
+     Variables
+     Parámetros de despliegue
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+Ejemplo conceptual:
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+desarrollo:
+  apps:
+    - app1
+    - app2
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+qa:
+  apps:
+    - app1
+    - app2
+    - app3
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+produccion:
+  apps:
+    - app1
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+# Flujo Esperado
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+Parent Pipeline
+│
+├── Generate Child
+│
+├── Child Desarrollo
+│   ├── App1
+│   ├── App2
+│   └── AppN
+│
+├── Child QA
+│   ├── App1
+│   ├── App2
+│   └── AppN
+│
+└── Child Producción
+    ├── App1
+    ├── App2
+    └── AppN
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+# Visualización Deseada
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+GitLab debe mostrar:
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+Pipeline Principal
+|
++-- Environment Desarrollo
+|      +-- Aplicación A
+|      +-- Aplicación B
+|      +-- Aplicación C
+|
++-- Environment QA
+|      +-- Aplicación A
+|      +-- Aplicación B
+|
++-- Environment Producción
+       +-- Aplicación A
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+De forma que el usuario identifique fácilmente el estado del deployment por ambiente.
 
-## License
-For open source projects, say how it is licensed.
+# Funcionalidades Implementadas
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+Generación dinámica de:
+
+- child.yml
+- environment-desarrollo.yml
+- environment-qa.yml
+- environment-produccion.yml
+
+Generación dinámica de:
+
+- trigger jobs
+- variables por aplicación
+- branch por aplicación
+
+Validaciones:
+
+- existencia de rama
+- existencia de proyecto
+- existencia de grupo
+- validación de access token
+- validación de environment
+
+# Logging requerido
+
+Mostrar:
+
+"Ejecutando pipeline de Desarrollo"
+"Ejecutando pipeline de Laboratorio"
+"Ejecutando pipeline de QA"
+"Ejecutando pipeline de Producción"
+
+Mostrar además:
+
+- Proyecto
+- Rama
+- Environment
+- Pipeline ID
+- URL Pipeline
+
+# Entregables Esperados
+
+Genera:
+
+1. Resumen Ejecutivo
+2. Problema de Negocio
+3. Problema Técnico
+4. Arquitectura Actual
+5. Arquitectura Objetivo
+6. Diseño AS-IS
+7. Diseño TO-BE
+8. Diagrama Mermaid
+9. Flujo Secuencial Mermaid
+10. Diagrama de Componentes
+11. RACI
+12. Ventajas
+13. Riesgos
+14. Consideraciones de Escalabilidad
+15. Consideraciones DevSecOps
+16. Gobierno del Pipeline
+17. Estrategia de Versionamiento
+18. Estrategia de Ambientes
+19. Estrategia de Rollback
+20. Recomendaciones Futuras
+
+Además:
+
+Explica cómo la solución puede evolucionar para soportar:
+
+- Release Trains
+- Environment Promotion
+- Multi Región
+- OpenShift
+- Kubernetes
+- GitOps
+- ArgoCD
+- Progressive Delivery
+- Blue Green
+- Canary
+- MLOps
+- AI Assisted Deployments
+
+Finalmente incluye una sección llamada:
+
+"Roadmap Evolutivo de Plataforma DevSecOps Empresarial"
+
+mostrando cómo esta solución puede convertirse en un orquestador corporativo para más de 500 aplicaciones.
