@@ -16,6 +16,7 @@ deploy_all_laboratorio:
   variables:
     TARGET_ENV: "laboratorio"
   script:
+    - jq --version
     - chmod +x launch_environment.sh
     - ./launch_environment.sh laboratorio
 
