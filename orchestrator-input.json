@@ -1,5 +1,6 @@
 {
   "group": "ap0162-mca",
+  "idGroup": 480,
   "branch": "dev",
   "mode": "include",
   "projects": [
