@@ -112,10 +112,11 @@ def api_request(method: str, path: str, data=None, silent_404=False):
 
 
 def list_group_projects():
-    if not GROUP_ID_SEARCH:
-        fail("GROUP_ID_SEARCH no esta definido")
+    encoded_group = urllib.parse.quote(
+        str(GROUP_ID_SEARCH),
+        safe=""
+    )
 
-    encoded_group = urllib.parse.quote(str(GROUP_ID_SEARCH), safe="")
     projects = []
     page = 1
 
@@ -131,35 +132,26 @@ def list_group_projects():
 
         batch = api_request("GET", path)
 
-        if not isinstance(batch, list):
-            fail("La respuesta de proyectos no es lista")
-
         if not batch:
             break
 
         projects.extend(batch)
+
+        if (
+            ORCH_PROJECT_LIMIT > 0
+            and len(projects) >= ORCH_PROJECT_LIMIT
+        ):
+            projects = projects[:ORCH_PROJECT_LIMIT]
+            break
+
         page += 1
 
-    projects = sorted(
-        projects,
-        key=lambda item: item.get("path_with_namespace", "")
+    print(
+        f"Proyectos encontrados para analizar: "
+        f"{len(projects)}"
     )
 
-    total_before_limit = len(projects)
-
-    if ORCH_PROJECT_OFFSET > 0:
-        projects = projects[ORCH_PROJECT_OFFSET:]
-
-    if ORCH_PROJECT_LIMIT > 0:
-        projects = projects[:ORCH_PROJECT_LIMIT]
-
-    print(f"Total proyectos encontrados antes de limite: {total_before_limit}")
-    print(f"ORCH_PROJECT_OFFSET={ORCH_PROJECT_OFFSET}")
-    print(f"ORCH_PROJECT_LIMIT={ORCH_PROJECT_LIMIT}")
-    print(f"Proyectos que se consultaran en este bloque: {len(projects)}")
-
     return projects
-
 
 def get_project_variable(project_id: int, key: str):
     encoded_key = urllib.parse.quote(key, safe="")

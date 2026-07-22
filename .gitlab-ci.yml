@@ -1,42 +1,9 @@
 stages:
   - validate
   - generate
-  - orchestrate  GENERATED_FILE: "generated-orchestrator.yml"
+  - orchestrate
 
-    # Modo seguro para primera prueba.
-    # true = solo genera child pipeline y muestra que ejecutaria.
-    # false = dispara pipelines reales por API.
-    ORCH_DRY_RUN: "true"
-
-    # Limite de proyectos a consultar.
-    # 0 = sin limite.
-    ORCH_PROJECT_LIMIT: "10"
-
-    # Offset para paginar por bloques.
-    # Ejemplo: LIMIT=10 OFFSET=20 analiza del 21 al 30.
-    ORCH_PROJECT_OFFSET: "0"
-
-    # true = solo lista proyectos descubiertos y termina.
-    ORCH_STOP_AFTER_DISCOVERY: "false"
-
-    # Esperar resultado del pipeline destino.
-    WAIT_PIPELINE: "true"
-
-    # Si el pipeline destino queda manual, intenta ejecutar el ultimo job manual.
-    AUTO_PLAY_LAST_MANUAL_JOB: "false"
-
-    POLL_SECONDS: "10"
-    POLL_RETRIES: "90"
-
-    # Filtros opcionales, separados por coma.
-    ORCH_ENVIRONMENTS: ""
-    ORCH_CLUSTERS: ""
-    ORCH_PROJECT_INCLUDE: ""
-    ORCH_PROJECT_EXCLUDE: ""
-
-    # Regex opcional para elegir job manual.
-    MANUAL_JOB_REGEX: ""
-
+   
 workflow:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "web"'
