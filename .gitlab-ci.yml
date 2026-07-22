@@ -1,38 +1,108 @@
 stages:
-  - prepare
-  - trigger
+  - validate
+  - generate
+  - orchestrate
 
 variables:
-  INPUT_FILE: "orchestrator-input.json"
+  GIT_STRATEGY: clone
+  GENERATED_FILE: "generated-orchestrator.yml"
 
-generate-child-pipeline:
-  image: quay.ocp.banorte.com/base/jq-git-oc
-  stage: prepare
-  tags:
-    - qro
+  # Modo seguro para primera prueba.
+  # true = solo genera child pipeline y muestra que ejecutaria.
+  # false = dispara pipelines reales por API.
+  ORCH_DRY_RUN: "true"
+
+  # Esperar resultado del pipeline destino.
+  WAIT_PIPELINE: "true"
+
+  # Si el pipeline destino queda manual, intenta ejecutar el ultimo job manual.
+  AUTO_PLAY_LAST_MANUAL_JOB: "false"
+
+  POLL_SECONDS: "10"
+  POLL_RETRIES: "90"
+
+  # Filtros opcionales, separados por coma.
+  ORCH_ENVIRONMENTS: ""
+  ORCH_CLUSTERS: ""
+  ORCH_PROJECT_INCLUDE: ""
+  ORCH_PROJECT_EXCLUDE: ""
+
+  # Regex opcional para elegir job manual.
+  MANUAL_JOB_REGEX: ""
+
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: always
+    - if: '$CI_PIPELINE_SOURCE == "api"'
+      when: always
+    - if: '$CI_PIPELINE_SOURCE == "trigger"'
+      when: always
+    - when: never
+
+validate-orchestrator-vars:
+  stage: validate
+  image: python:3.11-slim
   script:
-    - echo "======================================================"
-    - echo "Generando child pipeline dinamico por environment y cluster"
-    - echo "======================================================"
-    - chmod +x generate_child_pipeline.sh
-    - ./generate_child_pipeline.sh
-  artifacts:
-    expire_in: 1 day
-    paths:
-      - child.yml
-      - precheck-summary.txt
-      - projects_all.json
-      - projects_selected.json
-      - projects_valid.json
-      - projects_missing_branch.json
+    - |
+      set -euo pipefail
 
-create-child-pipeline:
-  stage: trigger
+      echo "Validando variables base..."
+
+      if [ -z "${ACCESS_TOKEN:-}" ]; then
+        echo "ERROR: falta ACCESS_TOKEN"
+        exit 1
+      fi
+
+      if [ -z "${GROUP_ID_SEARCH:-}" ]; then
+        echo "ERROR: falta GROUP_ID_SEARCH"
+        exit 1
+      fi
+
+      if [ -z "${CI_API_V4_URL:-}" ]; then
+        echo "ERROR: falta CI_API_V4_URL"
+        exit 1
+      fi
+
+      echo "Variables validadas correctamente."
+      echo "GROUP_ID_SEARCH=$GROUP_ID_SEARCH"
+      echo "ORCH_DRY_RUN=$ORCH_DRY_RUN"
+      echo "ORCH_ENVIRONMENTS=${ORCH_ENVIRONMENTS:-}"
+      echo "ORCH_CLUSTERS=${ORCH_CLUSTERS:-}"
+      echo "ORCH_PROJECT_INCLUDE=${ORCH_PROJECT_INCLUDE:-}"
+      echo "ORCH_PROJECT_EXCLUDE=${ORCH_PROJECT_EXCLUDE:-}"
+
+generate-orchestrator:
+  stage: generate
+  image: python:3.11-slim
   needs:
-    - job: generate-child-pipeline
+    - validate-orchestrator-vars
+  script:
+    - |
+      set -euo pipefail
+
+      echo "Generando child pipeline dinamico desde grupo GitLab..."
+
+      python scripts/generate_orchestrator_from_group.py \
+        --output "$GENERATED_FILE"
+
+      echo "Archivo generado:"
+      ls -la "$GENERATED_FILE"
+
+      echo "Vista previa del YAML generado:"
+      sed -n '1,220p' "$GENERATED_FILE"
+  artifacts:
+    paths:
+      - generated-orchestrator.yml
+    expire_in: 1 hour
+
+run-orchestrator:
+  stage: orchestrate
+  needs:
+    - job: generate-orchestrator
       artifacts: true
   trigger:
     include:
-      - artifact: child.yml
-        job: generate-child-pipeline
+      - artifact: generated-orchestrator.yml
+        job: generate-orchestrator
     strategy: depend
