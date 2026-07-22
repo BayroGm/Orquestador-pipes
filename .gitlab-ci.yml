@@ -1,34 +1,41 @@
 stages:
   - validate
   - generate
-  - orchestrate
+  - orchestrate  GENERATED_FILE: "generated-orchestrator.yml"
 
-variables:
-  GIT_STRATEGY: clone
-  GENERATED_FILE: "generated-orchestrator.yml"
+    # Modo seguro para primera prueba.
+    # true = solo genera child pipeline y muestra que ejecutaria.
+    # false = dispara pipelines reales por API.
+    ORCH_DRY_RUN: "true"
 
-  # Modo seguro para primera prueba.
-  # true = solo genera child pipeline y muestra que ejecutaria.
-  # false = dispara pipelines reales por API.
-  ORCH_DRY_RUN: "true"
+    # Limite de proyectos a consultar.
+    # 0 = sin limite.
+    ORCH_PROJECT_LIMIT: "10"
 
-  # Esperar resultado del pipeline destino.
-  WAIT_PIPELINE: "true"
+    # Offset para paginar por bloques.
+    # Ejemplo: LIMIT=10 OFFSET=20 analiza del 21 al 30.
+    ORCH_PROJECT_OFFSET: "0"
 
-  # Si el pipeline destino queda manual, intenta ejecutar el ultimo job manual.
-  AUTO_PLAY_LAST_MANUAL_JOB: "false"
+    # true = solo lista proyectos descubiertos y termina.
+    ORCH_STOP_AFTER_DISCOVERY: "false"
 
-  POLL_SECONDS: "10"
-  POLL_RETRIES: "90"
+    # Esperar resultado del pipeline destino.
+    WAIT_PIPELINE: "true"
 
-  # Filtros opcionales, separados por coma.
-  ORCH_ENVIRONMENTS: ""
-  ORCH_CLUSTERS: ""
-  ORCH_PROJECT_INCLUDE: ""
-  ORCH_PROJECT_EXCLUDE: ""
+    # Si el pipeline destino queda manual, intenta ejecutar el ultimo job manual.
+    AUTO_PLAY_LAST_MANUAL_JOB: "false"
 
-  # Regex opcional para elegir job manual.
-  MANUAL_JOB_REGEX: ""
+    POLL_SECONDS: "10"
+    POLL_RETRIES: "90"
+
+    # Filtros opcionales, separados por coma.
+    ORCH_ENVIRONMENTS: ""
+    ORCH_CLUSTERS: ""
+    ORCH_PROJECT_INCLUDE: ""
+    ORCH_PROJECT_EXCLUDE: ""
+
+    # Regex opcional para elegir job manual.
+    MANUAL_JOB_REGEX: ""
 
 workflow:
   rules:
@@ -67,6 +74,9 @@ validate-orchestrator-vars:
       echo "Variables validadas correctamente."
       echo "GROUP_ID_SEARCH=$GROUP_ID_SEARCH"
       echo "ORCH_DRY_RUN=$ORCH_DRY_RUN"
+      echo "ORCH_PROJECT_LIMIT=$ORCH_PROJECT_LIMIT"
+      echo "ORCH_PROJECT_OFFSET=$ORCH_PROJECT_OFFSET"
+      echo "ORCH_STOP_AFTER_DISCOVERY=$ORCH_STOP_AFTER_DISCOVERY"
       echo "ORCH_ENVIRONMENTS=${ORCH_ENVIRONMENTS:-}"
       echo "ORCH_CLUSTERS=${ORCH_CLUSTERS:-}"
       echo "ORCH_PROJECT_INCLUDE=${ORCH_PROJECT_INCLUDE:-}"
@@ -83,15 +93,20 @@ generate-orchestrator:
 
       echo "Generando child pipeline dinamico desde grupo GitLab..."
 
-      python generate_orchestrator_from_group.py \
+      python scripts/generate_orchestrator_from_group.py \
         --output "$GENERATED_FILE"
 
-      echo "Archivo generado:"
-      ls -la "$GENERATED_FILE"
+      if [ -f "$GENERATED_FILE" ]; then
+        echo "Archivo generado:"
+        ls -la "$GENERATED_FILE"
 
-      echo "Vista previa del YAML generado:"
-      sed -n '1,220p' "$GENERATED_FILE"
+        echo "Vista previa del YAML generado:"
+        sed -n '1,260p' "$GENERATED_FILE"
+      else
+        echo "No se genero archivo YAML. Probablemente ORCH_STOP_AFTER_DISCOVERY=true."
+      fi
   artifacts:
+    when: always
     paths:
       - generated-orchestrator.yml
     expire_in: 1 hour
@@ -101,6 +116,10 @@ run-orchestrator:
   needs:
     - job: generate-orchestrator
       artifacts: true
+  rules:
+    - if: '$ORCH_STOP_AFTER_DISCOVERY == "true"'
+      when: never
+    - when: on_success
   trigger:
     include:
       - artifact: generated-orchestrator.yml

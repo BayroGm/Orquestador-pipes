@@ -16,6 +16,11 @@ ACCESS_TOKEN = os.environ.get("ACCESS_TOKEN", "")
 GROUP_ID_SEARCH = os.environ.get("GROUP_ID_SEARCH", "")
 
 ORCH_DRY_RUN = os.environ.get("ORCH_DRY_RUN", "true")
+
+ORCH_PROJECT_LIMIT = int(os.environ.get("ORCH_PROJECT_LIMIT", "10"))
+ORCH_PROJECT_OFFSET = int(os.environ.get("ORCH_PROJECT_OFFSET", "0"))
+ORCH_STOP_AFTER_DISCOVERY = os.environ.get("ORCH_STOP_AFTER_DISCOVERY", "false").lower() == "true"
+
 ENV_FILTER = os.environ.get("ORCH_ENVIRONMENTS", "")
 CLUSTER_FILTER = os.environ.get("ORCH_CLUSTERS", "")
 PROJECT_INCLUDE = os.environ.get("ORCH_PROJECT_INCLUDE", "")
@@ -56,6 +61,10 @@ def yaml_quote(value) -> str:
     value = "" if value is None else str(value)
     value = value.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{value}"'
+
+
+def normalize_bool(value: str) -> str:
+    return "true" if str(value).lower() == "true" else "false"
 
 
 def api_request(method: str, path: str, data=None, silent_404=False):
@@ -130,6 +139,24 @@ def list_group_projects():
 
         projects.extend(batch)
         page += 1
+
+    projects = sorted(
+        projects,
+        key=lambda item: item.get("path_with_namespace", "")
+    )
+
+    total_before_limit = len(projects)
+
+    if ORCH_PROJECT_OFFSET > 0:
+        projects = projects[ORCH_PROJECT_OFFSET:]
+
+    if ORCH_PROJECT_LIMIT > 0:
+        projects = projects[:ORCH_PROJECT_LIMIT]
+
+    print(f"Total proyectos encontrados antes de limite: {total_before_limit}")
+    print(f"ORCH_PROJECT_OFFSET={ORCH_PROJECT_OFFSET}")
+    print(f"ORCH_PROJECT_LIMIT={ORCH_PROJECT_LIMIT}")
+    print(f"Proyectos que se consultaran en este bloque: {len(projects)}")
 
     return projects
 
@@ -586,7 +613,7 @@ def generate_yaml(items):
         lines.append(f"{job['job_name']}:")
         lines.append(f"  stage: {job['stage']}")
         lines.append("  variables:")
-        lines.append(f"    ORCH_DRY_RUN: {yaml_quote(ORCH_DRY_RUN)}")
+        lines.append(f"    ORCH_DRY_RUN: {yaml_quote(normalize_bool(ORCH_DRY_RUN))}")
         lines.append(f"    ORCH_PROJECT_ID: {yaml_quote(job['project_id'])}")
         lines.append(f"    ORCH_PROJECT_NAME: {yaml_quote(job['project_name'])}")
         lines.append(f"    ORCH_PROJECT_PATH: {yaml_quote(job['project_path'])}")
@@ -604,8 +631,8 @@ def generate_yaml(items):
         lines.append(f"    ORCH_NAMESPACE: {yaml_quote(job['namespace'])}")
         lines.append(f"    ORCH_HELM_VALUES: {yaml_quote(job['helm_values'])}")
         lines.append(f"    ORCH_OC_REGISTRY: {yaml_quote(job['oc_registry'])}")
-        lines.append(f"    WAIT_PIPELINE: {yaml_quote(WAIT_PIPELINE)}")
-        lines.append(f"    AUTO_PLAY_LAST_MANUAL_JOB: {yaml_quote(AUTO_PLAY_LAST_MANUAL_JOB)}")
+        lines.append(f"    WAIT_PIPELINE: {yaml_quote(normalize_bool(WAIT_PIPELINE))}")
+        lines.append(f"    AUTO_PLAY_LAST_MANUAL_JOB: {yaml_quote(normalize_bool(AUTO_PLAY_LAST_MANUAL_JOB))}")
         lines.append(f"    POLL_SECONDS: {yaml_quote(POLL_SECONDS)}")
         lines.append(f"    POLL_RETRIES: {yaml_quote(POLL_RETRIES)}")
         lines.append(f"    MANUAL_JOB_REGEX: {yaml_quote(MANUAL_JOB_REGEX)}")
@@ -623,14 +650,39 @@ def generate_yaml(items):
     return "\n".join(lines)
 
 
+def print_projects(projects):
+    print("Proyectos seleccionados para este bloque:")
+
+    if not projects:
+        print("  - Ninguno")
+        return
+
+    for index, project in enumerate(projects, start=1):
+        project_id = project.get("id")
+        project_path = project.get("path_with_namespace")
+        default_branch = project.get("default_branch", "")
+        print(f"  {index}. id={project_id} path={project_path} default_branch={default_branch}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
 
+    if ORCH_PROJECT_LIMIT < 0:
+        fail("ORCH_PROJECT_LIMIT no puede ser negativo")
+
+    if ORCH_PROJECT_OFFSET < 0:
+        fail("ORCH_PROJECT_OFFSET no puede ser negativo")
+
     projects = list_group_projects()
 
-    print(f"Proyectos encontrados en grupo y subgrupos: {len(projects)}")
+    print_projects(projects)
+
+    if ORCH_STOP_AFTER_DISCOVERY:
+        print("ORCH_STOP_AFTER_DISCOVERY=true")
+        print("Finalizando sin consultar CONFIG_CICD y sin generar child pipeline.")
+        return
 
     discovered = []
 
@@ -647,16 +699,24 @@ def main():
     clusters = sorted({item["cluster"] for item in filtered})
 
     print("Ambientes detectados:")
-    for environment in environments:
-        print(f"  - {environment}")
+    if environments:
+        for environment in environments:
+            print(f"  - {environment}")
+    else:
+        print("  - Ninguno")
 
     print("Clusters detectados:")
-    for cluster in clusters:
-        print(f"  - {cluster}")
+    if clusters:
+        for cluster in clusters:
+            print(f"  - {cluster}")
+    else:
+        print("  - Ninguno")
 
     output = generate_yaml(filtered)
 
     Path(args.output).write_text(output, encoding="utf-8")
+
+    print(f"Archivo generado: {args.output}")
 
 
 if __name__ == "__main__":
