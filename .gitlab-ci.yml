@@ -40,15 +40,7 @@ validate-orchestrator-vars:
 
       echo "Variables validadas correctamente."
       echo "GROUP_ID_SEARCH=$GROUP_ID_SEARCH"
-      echo "ORCH_DRY_RUN=$ORCH_DRY_RUN"
       echo "ORCH_PROJECT_LIMIT=$ORCH_PROJECT_LIMIT"
-      echo "ORCH_PROJECT_OFFSET=$ORCH_PROJECT_OFFSET"
-      echo "ORCH_STOP_AFTER_DISCOVERY=$ORCH_STOP_AFTER_DISCOVERY"
-      echo "ORCH_ENVIRONMENTS=${ORCH_ENVIRONMENTS:-}"
-      echo "ORCH_CLUSTERS=${ORCH_CLUSTERS:-}"
-      echo "ORCH_PROJECT_INCLUDE=${ORCH_PROJECT_INCLUDE:-}"
-      echo "ORCH_PROJECT_EXCLUDE=${ORCH_PROJECT_EXCLUDE:-}"
-
 generate-orchestrator:
   stage: generate
   image: python:3.11-slim
