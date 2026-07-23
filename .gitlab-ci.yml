@@ -9,27 +9,21 @@ variables:
 generate-child:
   stage: generate
   image: alpine:latest
+
   script:
     - |
       GROUPS=$(( (TOTAL_JOBS + JOBS_PER_GROUP - 1) / JOBS_PER_GROUP ))
 
-      echo "TOTAL_JOBS=${TOTAL_JOBS}"
-      echo "JOBS_PER_GROUP=${JOBS_PER_GROUP}"
-      echo "GROUPS=${GROUPS}"
-
       cat > child.yml <<EOF
-stages:
-EOF
+      stages:
+      EOF
 
-      for GROUP in $(seq 1 ${GROUPS})
-      do
-        cat >> child.yml <<EOF
-  - grupo_${GROUP}
-EOF
+      for GROUP in $(seq 1 ${GROUPS}); do
+        echo "  - grupo_${GROUP}" >> child.yml
       done
 
-      for GROUP in $(seq 1 ${GROUPS})
-      do
+      for GROUP in $(seq 1 ${GROUPS}); do
+
         START=$(( (GROUP - 1) * JOBS_PER_GROUP + 1 ))
         END=$(( GROUP * JOBS_PER_GROUP ))
 
@@ -37,8 +31,8 @@ EOF
           END=${TOTAL_JOBS}
         fi
 
-        for JOB in $(seq ${START} ${END})
-        do
+        for JOB in $(seq ${START} ${END}); do
+
           cat >> child.yml <<EOF
 
 job_${JOB}:
@@ -47,10 +41,12 @@ job_${JOB}:
     - echo "Hola desde job ${JOB}"
     - echo "Grupo ${GROUP}"
 EOF
+
         done
+
       done
 
-      echo "===== child.yml generado ====="
+      echo "===== CHILD PIPELINE ====="
       cat child.yml
 
   artifacts:
@@ -59,8 +55,10 @@ EOF
 
 trigger-child:
   stage: trigger
+
   trigger:
     include:
       - artifact: child.yml
         job: generate-child
+
     strategy: depend
