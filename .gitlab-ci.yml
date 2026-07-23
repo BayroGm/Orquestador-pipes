@@ -3,7 +3,7 @@ stages:
   - trigger
 
 variables:
-  JOB_COUNT: "10"
+  JOB_COUNT: "500"
 
 generate-child-pipeline:
   stage: generate
