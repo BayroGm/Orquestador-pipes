@@ -557,6 +557,7 @@ exit 1
 def generate_yaml(items):
     stages = []
     jobs = []
+    print(items)
 
     for item in items:
         environment_safe = safe_name(item["environment"])
