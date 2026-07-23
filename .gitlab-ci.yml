@@ -2,69 +2,40 @@ stages:
   - generate
   - trigger
 
-variables:
-  TOTAL_JOBS: "500"
-  JOBS_PER_CHILD: "100"
-
-generate-child-pipelines:
+generate-child:
   stage: generate
   image: alpine:latest
+
   script:
     - |
-      CHILDREN=$((TOTAL_JOBS / JOBS_PER_CHILD))
-
-      cat > parent.yml <<EOF
-      stages:
-        - children
-      EOF
-
-      for CHILD in $(seq 1 $CHILDREN)
-      do
-
-        cat >> parent.yml <<EOF
-
-      child_${CHILD}:
-        stage: children
-        trigger:
-          include:
-            - local: child_${CHILD}.yml
-      EOF
-
-        cat > child_${CHILD}.yml <<EOF
+      cat > child.yml <<EOF
       stages:
         - test
       EOF
 
-        START=$(( (CHILD - 1) * JOBS_PER_CHILD + 1 ))
-        END=$(( CHILD * JOBS_PER_CHILD ))
+      for i in $(seq 1 500)
+      do
+        cat >> child.yml <<EOF
 
-        for JOB in $(seq $START $END)
-        do
-
-          cat >> child_${CHILD}.yml <<EOF
-
-      job_${JOB}:
+      job_${i}:
         stage: test
         script:
-          - echo "Hola desde job ${JOB}"
+          - echo "Hola desde job ${i}"
       EOF
-
-        done
-
       done
 
-      echo "===== parent.yml ====="
-      cat parent.yml
+      cat child.yml
 
   artifacts:
     paths:
-      - parent.yml
-      - child_*.yml
+      - child.yml
 
-trigger-parent:
+trigger-child:
   stage: trigger
+
   trigger:
     include:
-      - artifact: parent.yml
-        job: generate-child-pipelines
+      - artifact: child.yml
+        job: generate-child
+
     strategy: depend
