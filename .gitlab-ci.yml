@@ -13,14 +13,14 @@ workflow:
     - if: '$CI_PIPELINE_SOURCE == "trigger"'
       when: always
     - when: never
-test-variables:
+test-group-vars:
   stage: validate
   image: quay.ocp.banorte.com/base/helm:git
   script:
     - |
       curl -k \
         -H "PRIVATE-TOKEN: $ACCESS_TOKEN" \
-        "$CI_API_V4_URL/projects/7112/variables"
+        "$CI_API_V4_URL/groups/480/variables"
 
 validate-orchestrator-vars:
   stage: validate
