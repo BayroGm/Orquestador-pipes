@@ -40,7 +40,7 @@ job_${JOB}:
   script:
     - echo "Hola desde job ${JOB}"
     - echo "Grupo ${GROUP}"
-EOF
+      EOF
 
         done
 
