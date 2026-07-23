@@ -1,94 +1,40 @@
 stages:
-  - validate
   - generate
-  - orchestrate
+  - trigger
 
-   
-workflow:
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "web"'
-      when: always
-    - if: '$CI_PIPELINE_SOURCE == "api"'
-      when: always
-    - if: '$CI_PIPELINE_SOURCE == "trigger"'
-      when: always
-    - when: never
-test-group-vars:
-  stage: validate
-  image: quay.ocp.banorte.com/base/helm:git
-  script:
-    - |
-      curl -k \
-        -H "PRIVATE-TOKEN: $ACCESS_TOKEN" \
-        "$CI_API_V4_URL/groups/480/variables"
+variables:
+  JOB_COUNT: "10"
 
-validate-orchestrator-vars:
-  stage: validate
-  image: python:3.11-slim
-  script:
-    - |
-      set -euo pipefail
-
-      echo "Validando variables base..."
-
-      if [ -z "${ACCESS_TOKEN:-}" ]; then
-        echo "ERROR: falta ACCESS_TOKEN"
-        exit 1
-      fi
-
-      if [ -z "${GROUP_ID_SEARCH:-}" ]; then
-        echo "ERROR: falta GROUP_ID_SEARCH"
-        exit 1
-      fi
-
-      if [ -z "${CI_API_V4_URL:-}" ]; then
-        echo "ERROR: falta CI_API_V4_URL"
-        exit 1
-      fi
-
-      echo "Variables validadas correctamente."
-      echo "GROUP_ID_SEARCH=$GROUP_ID_SEARCH"
-      echo "ORCH_PROJECT_LIMIT=$ORCH_PROJECT_LIMIT"
-generate-orchestrator:
+generate-child-pipeline:
   stage: generate
-  image: python:3.11-slim
-  needs:
-    - validate-orchestrator-vars
+  image: alpine:latest
   script:
     - |
-      set -euo pipefail
+      cat > child-pipeline.yml << EOF
+      stages:
+        - test
+      EOF
 
-      echo "Generando child pipeline dinamico desde grupo GitLab..."
+      for i in $(seq 1 ${JOB_COUNT}); do
+        cat >> child-pipeline.yml << EOF
 
-      python generate_orchestrator_from_group.py \
-        --output "$GENERATED_FILE"
+      job_${i}:
+        stage: test
+        script:
+          - echo "Hola desde job ${i}"
+      EOF
+      done
 
-      if [ -f "$GENERATED_FILE" ]; then
-        echo "Archivo generado:"
-        ls -la "$GENERATED_FILE"
-
-        echo "Vista previa del YAML generado:"
-        sed -n '1,260p' "$GENERATED_FILE"
-      else
-        echo "No se genero archivo YAML. Probablemente ORCH_STOP_AFTER_DISCOVERY=true."
-      fi
+      echo "Pipeline generado:"
+      cat child-pipeline.yml
   artifacts:
-    when: always
     paths:
-      - generated-orchestrator.yml
-    expire_in: 1 hour
+      - child-pipeline.yml
 
-run-orchestrator:
-  stage: orchestrate
-  needs:
-    - job: generate-orchestrator
-      artifacts: true
-  rules:
-    - if: '$ORCH_STOP_AFTER_DISCOVERY == "true"'
-      when: never
-    - when: on_success
+trigger-child-pipeline:
+  stage: trigger
   trigger:
     include:
-      - artifact: generated-orchestrator.yml
-        job: generate-orchestrator
+      - artifact: child-pipeline.yml
+        job: generate-child-pipeline
     strategy: depend
