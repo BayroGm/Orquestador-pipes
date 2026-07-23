@@ -317,7 +317,7 @@ trigger_response_file="trigger-response.json"
 
 echo "Creando pipeline destino..."
 
-curl -sS -k --request POST \
+curl  -k --request POST \
   -H "PRIVATE-TOKEN: $ACCESS_TOKEN" \
   --form "ref=$ORCH_REF" \
   --form "variables[ORCH_MODE]=massive-orchestrator" \
@@ -383,7 +383,7 @@ echo "Esperando estado del pipeline destino..."
 status="created"
 
 for i in $(seq 1 "$poll_retries"); do
-  curl -sS -k \
+  curl  -k \
     -H "PRIVATE-TOKEN: $ACCESS_TOKEN" \
     "$CI_API_V4_URL/projects/$ORCH_PROJECT_ID/pipelines/$pipeline_id" \
     -o pipeline-status.json
@@ -427,7 +427,7 @@ fi
 
 echo "Buscando jobs manuales del pipeline destino..."
 
-curl -sS -k \
+curl  -k \
   -H "PRIVATE-TOKEN: $ACCESS_TOKEN" \
   "$CI_API_V4_URL/projects/$ORCH_PROJECT_ID/pipelines/$pipeline_id/jobs?per_page=100&scope[]=manual" \
   -o manual-jobs.json
@@ -485,7 +485,7 @@ fi
 
 echo "Ejecutando job manual seleccionado: $manual_job_id"
 
-curl -sS -k --request POST \
+curl  -k --request POST \
   -H "PRIVATE-TOKEN: $ACCESS_TOKEN" \
   "$CI_API_V4_URL/projects/$ORCH_PROJECT_ID/jobs/$manual_job_id/play" \
   -o play-response.json
@@ -509,7 +509,7 @@ PY
 echo "Esperando resultado posterior al job manual..."
 
 for i in $(seq 1 "$poll_retries"); do
-  curl -sS -k \
+  curl  -k \
     -H "PRIVATE-TOKEN: $ACCESS_TOKEN" \
     "$CI_API_V4_URL/projects/$ORCH_PROJECT_ID/pipelines/$pipeline_id" \
     -o pipeline-status-after-play.json
