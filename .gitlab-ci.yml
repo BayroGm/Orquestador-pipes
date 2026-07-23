@@ -3,38 +3,76 @@ stages:
   - trigger
 
 variables:
-  JOB_COUNT: "500"
+  GROUP_ID: "480"
+  BATCH_SIZE: "400"
 
-generate-child-pipeline:
+generate-batches:
   stage: generate
   image: alpine:latest
   script:
+    - apk add --no-cache curl jq
+
     - |
-      cat > child-pipeline.yml << EOF
+      TOTAL=$(curl -sk \
+        -H "PRIVATE-TOKEN: $ACCESS_TOKEN" \
+        "$CI_API_V4_URL/groups/${GROUP_ID}/projects?include_subgroups=true&per_page=100" \
+        | jq length)
+
+      echo "TOTAL=$TOTAL"
+
+      cat > parent-child.yml << EOF
       stages:
-        - test
+        - batch
       EOF
 
-      for i in $(seq 1 ${JOB_COUNT}); do
-        cat >> child-pipeline.yml << EOF
+      BATCH_COUNT=$(( (TOTAL + BATCH_SIZE - 1) / BATCH_SIZE ))
 
-      job_${i}:
-        stage: test
+      echo "BATCH_COUNT=$BATCH_COUNT"
+
+      for BATCH in $(seq 1 $BATCH_COUNT)
+      do
+
+        START=$(( (BATCH - 1) * BATCH_SIZE ))
+        END=$(( START + BATCH_SIZE - 1 ))
+
+        cat >> parent-child.yml << EOF
+
+      batch_${BATCH}:
+        stage: batch
+        trigger:
+          include:
+            - local: batch_${BATCH}.yml
+      EOF
+
+        cat > batch_${BATCH}.yml << EOF
+      stages:
+        - deploy
+      EOF
+
+        for IDX in $(seq $START $END)
+        do
+
+          cat >> batch_${BATCH}.yml << EOF
+
+      deploy_${IDX}:
+        stage: deploy
         script:
-          - echo "Hola desde job ${i}"
+          - echo "Proyecto ${IDX}"
       EOF
+
+        done
+
       done
 
-      echo "Pipeline generado:"
-      cat child-pipeline.yml
   artifacts:
     paths:
-      - child-pipeline.yml
+      - parent-child.yml
+      - batch_*.yml
 
-trigger-child-pipeline:
+trigger-batches:
   stage: trigger
   trigger:
     include:
-      - artifact: child-pipeline.yml
-        job: generate-child-pipeline
+      - artifact: parent-child.yml
+        job: generate-batches
     strategy: depend
