@@ -52,7 +52,7 @@ generate-orchestrator:
 
       echo "Generando child pipeline dinamico desde grupo GitLab..."
 
-      python scripts/generate_orchestrator_from_group.py \
+      python generate_orchestrator_from_group.py \
         --output "$GENERATED_FILE"
 
       if [ -f "$GENERATED_FILE" ]; then
