@@ -4,7 +4,7 @@ stages:
 
 variables:
   GROUP_ID: "480"
-  BATCH_SIZE: "400"
+  BATCH_SIZE: "100"
 
 generate-batches:
   stage: generate
