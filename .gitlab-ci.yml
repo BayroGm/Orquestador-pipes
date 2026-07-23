@@ -3,76 +3,69 @@ stages:
   - trigger
 
 variables:
-  GROUP_ID: "480"
-  BATCH_SIZE: "100"
+  TOTAL_JOBS: "500"
+  JOBS_PER_CHILD: "100"
 
-generate-batches:
+generate-child-pipelines:
   stage: generate
   image: alpine:latest
   script:
-    - apk add --no-cache curl jq
-
     - |
-      TOTAL=$(curl -sk \
-        -H "PRIVATE-TOKEN: $ACCESS_TOKEN" \
-        "$CI_API_V4_URL/groups/${GROUP_ID}/projects?include_subgroups=true&per_page=100" \
-        | jq length)
+      CHILDREN=$((TOTAL_JOBS / JOBS_PER_CHILD))
 
-      echo "TOTAL=$TOTAL"
-
-      cat > parent-child.yml << EOF
+      cat > parent.yml <<EOF
       stages:
-        - batch
+        - children
       EOF
 
-      BATCH_COUNT=$(( (TOTAL + BATCH_SIZE - 1) / BATCH_SIZE ))
-
-      echo "BATCH_COUNT=$BATCH_COUNT"
-
-      for BATCH in $(seq 1 $BATCH_COUNT)
+      for CHILD in $(seq 1 $CHILDREN)
       do
 
-        START=$(( (BATCH - 1) * BATCH_SIZE ))
-        END=$(( START + BATCH_SIZE - 1 ))
+        cat >> parent.yml <<EOF
 
-        cat >> parent-child.yml << EOF
-
-      batch_${BATCH}:
-        stage: batch
+      child_${CHILD}:
+        stage: children
+        when: manual
         trigger:
           include:
-            - local: batch_${BATCH}.yml
+            - local: child_${CHILD}.yml
       EOF
 
-        cat > batch_${BATCH}.yml << EOF
+        cat > child_${CHILD}.yml <<EOF
       stages:
-        - deploy
+        - test
       EOF
 
-        for IDX in $(seq $START $END)
+        START=$(( (CHILD - 1) * JOBS_PER_CHILD + 1 ))
+        END=$(( CHILD * JOBS_PER_CHILD ))
+
+        for JOB in $(seq $START $END)
         do
 
-          cat >> batch_${BATCH}.yml << EOF
+          cat >> child_${CHILD}.yml <<EOF
 
-      deploy_${IDX}:
-        stage: deploy
+      job_${JOB}:
+        stage: test
         script:
-          - echo "Proyecto ${IDX}"
+          - echo "Hola desde job ${JOB}"
       EOF
 
         done
 
       done
 
+      echo "===== parent.yml ====="
+      cat parent.yml
+
   artifacts:
     paths:
-      - parent-child.yml
-      - batch_*.yml
+      - parent.yml
+      - child_*.yml
 
-trigger-batches:
+trigger-parent:
   stage: trigger
   trigger:
     include:
-      - artifact: parent-child.yml
-        job: generate-batches
+      - artifact: parent.yml
+        job: generate-child-pipelines
     strategy: depend
