@@ -18,44 +18,44 @@ generate-child:
       echo "GROUPS=${GROUPS}"
 
       cat > child.yml <<EOF
-      stages:
-        EOF
+stages:
+EOF
 
-              for GROUP in $(seq 1 ${GROUPS})
-              do
-                cat >> child.yml <<EOF
-          - grupo_${GROUP}
-        EOF
-              done
+      for GROUP in $(seq 1 ${GROUPS})
+      do
+        cat >> child.yml <<EOF
+  - grupo_${GROUP}
+EOF
+      done
 
-              for GROUP in $(seq 1 ${GROUPS})
-              do
-                START=$(( (GROUP - 1) * JOBS_PER_GROUP + 1 ))
-                END=$(( GROUP * JOBS_PER_GROUP ))
+      for GROUP in $(seq 1 ${GROUPS})
+      do
+        START=$(( (GROUP - 1) * JOBS_PER_GROUP + 1 ))
+        END=$(( GROUP * JOBS_PER_GROUP ))
 
-                if [ ${END} -gt ${TOTAL_JOBS} ]; then
-                  END=${TOTAL_JOBS}
-                fi
+        if [ ${END} -gt ${TOTAL_JOBS} ]; then
+          END=${TOTAL_JOBS}
+        fi
 
-                for JOB in $(seq ${START} ${END})
-                do
-                  cat >> child.yml <<EOF
+        for JOB in $(seq ${START} ${END})
+        do
+          cat >> child.yml <<EOF
 
-        job_${JOB}:
-          stage: grupo_${GROUP}
-          script:
-            - echo "Hola desde job ${JOB}"
-            - echo "Grupo ${GROUP}"
-        EOF
-                done
-              done
+job_${JOB}:
+  stage: grupo_${GROUP}
+  script:
+    - echo "Hola desde job ${JOB}"
+    - echo "Grupo ${GROUP}"
+EOF
+        done
+      done
 
-              echo "===== child.yml generado ====="
-              cat child.yml
+      echo "===== child.yml generado ====="
+      cat child.yml
 
-          artifacts:
-            paths:
-              - child.yml
+  artifacts:
+    paths:
+      - child.yml
 
 trigger-child:
   stage: trigger
