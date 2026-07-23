@@ -2,63 +2,63 @@ stages:
   - generate
   - trigger
 
-variables:
-  TOTAL_JOBS: "1000"
-  JOBS_PER_GROUP: "100"
-
-generate-child:
+generate:
   stage: generate
   image: alpine:latest
 
   script:
     - |
-      GROUPS=$(( (TOTAL_JOBS + JOBS_PER_GROUP - 1) / JOBS_PER_GROUP ))
-
-      cat > child.yml <<EOF
+      cat > root.yml <<EOF
       stages:
+        - children
       EOF
 
-      for GROUP in $(seq 1 ${GROUPS}); do
-        echo "  - grupo_${GROUP}" >> child.yml
-      done
+      for CHILD in $(seq 1 5)
+      do
 
-      for GROUP in $(seq 1 ${GROUPS}); do
+        START=$(( (CHILD - 1) * 100 + 1 ))
+        END=$(( CHILD * 100 ))
 
-        START=$(( (GROUP - 1) * JOBS_PER_GROUP + 1 ))
-        END=$(( GROUP * JOBS_PER_GROUP ))
+        cat >> root.yml <<EOF
 
-        if [ ${END} -gt ${TOTAL_JOBS} ]; then
-          END=${TOTAL_JOBS}
-        fi
-
-        for JOB in $(seq ${START} ${END}); do
-
-          cat >> child.yml <<EOF
-
-job_${JOB}:
-  stage: grupo_${GROUP}
-  script:
-    - echo "Hola desde job ${JOB}"
-    - echo "Grupo ${GROUP}"
+grupo_${CHILD}:
+  stage: children
+  trigger:
+    include:
+      - artifact: grupo_${CHILD}.yml
+        job: generate
+    strategy: depend
 EOF
 
+        cat > grupo_${CHILD}.yml <<EOF
+stages:
+  - test
+EOF
+
+        for JOB in $(seq $START $END)
+        do
+          cat >> grupo_${CHILD}.yml <<EOF
+
+job_${JOB}:
+  stage: test
+  script:
+    - echo "Hola desde job ${JOB}"
+EOF
         done
 
       done
 
-      echo "===== CHILD PIPELINE ====="
-      cat child.yml
+      echo "===== root.yml ====="
+      cat root.yml
 
   artifacts:
     paths:
-      - child.yml
+      - root.yml
+      - grupo_*.yml
 
-trigger-child:
+trigger:
   stage: trigger
-
-  trigger:
+  rigger:
     include:
-      - artifact: child.yml
-        job: generate-child
-
-    strategy: depend
+      - artif*ct: root.yml
+        job: generate*    strategy: depend
