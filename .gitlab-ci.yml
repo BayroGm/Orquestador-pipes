@@ -2,77 +2,55 @@ stages:
   - generate
   - trigger
 
+variables:
+  TOTAL_JOBS: "1000"
+  JOBS_PER_GROUP: "100"
+
 generate-child:
   stage: generate
   image: alpine:latest
-
   script:
     - |
+      GROUPS=$(( (TOTAL_JOBS + JOBS_PER_GROUP - 1) / JOBS_PER_GROUP ))
+
+      echo "TOTAL_JOBS=${TOTAL_JOBS}"
+      echo "JOBS_PER_GROUP=${JOBS_PER_GROUP}"
+      echo "GROUPS=${GROUPS}"
+
       cat > child.yml <<EOF
-      stages:
-        - grupo_1
-        - grupo_2
-        - grupo_3
-        - grupo_4
-        - grupo_5
-      EOF
+stages:
+EOF
 
-      for i in $(seq 1 100)
+      for GROUP in $(seq 1 ${GROUPS})
       do
         cat >> child.yml <<EOF
-
-      job_${i}:
-        stage: grupo_1
-        script:
-          - echo "Hola desde job ${i}"
-      EOF
+  - grupo_${GROUP}
+EOF
       done
 
-      for i in $(seq 101 200)
+      for GROUP in $(seq 1 ${GROUPS})
       do
-        cat >> child.yml <<EOF
+        START=$(( (GROUP - 1) * JOBS_PER_GROUP + 1 ))
+        END=$(( GROUP * JOBS_PER_GROUP ))
 
-      job_${i}:
-        stage: grupo_2
-        script:
-          - echo "Hola desde job ${i}"
-      EOF
+        if [ ${END} -gt ${TOTAL_JOBS} ]; then
+          END=${TOTAL_JOBS}
+        fi
+
+        for JOB in $(seq ${START} ${END})
+        do
+          cat >> child.yml <<EOF
+
+job_${JOB}:
+  stage: grupo_${GROUP}
+  script:
+    - echo "Hola desde job ${JOB}"
+    - echo "Grupo ${GROUP}"
+EOF
+        done
       done
 
-      for i in $(seq 201 300)
-      do
-        cat >> child.yml <<EOF
-
-      job_${i}:
-        stage: grupo_3
-        script:
-          - echo "Hola desde job ${i}"
-      EOF
-      done
-
-      for i in $(seq 301 400)
-      do
-        cat >> child.yml <<EOF
-
-      job_${i}:
-        stage: grupo_4
-        script:
-          - echo "Hola desde job ${i}"
-      EOF
-      done
-
-      for i in $(seq 401 500)
-      do
-        cat >> child.yml <<EOF
-
-      job_${i}:
-        stage: grupo_5
-        script:
-          - echo "Hola desde job ${i}"
-      EOF
-      done
-
-      echo "===== child.yml ====="
+      echo "===== child.yml generado ====="
       cat child.yml
 
   artifacts:
@@ -81,10 +59,8 @@ generate-child:
 
 trigger-child:
   stage: trigger
-
   trigger:
     include:
       - artifact: child.yml
         job: generate-child
-
     strategy: depend
