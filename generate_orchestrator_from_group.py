@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -93,11 +94,19 @@ def api_request(method: str, path: str, data=None, silent_404=False):
         method=method
     )
 
+    ssl_context = ssl._create_unverified_context()
+
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
+        with urllib.request.urlopen(
+            request,
+            timeout=60,
+            context=ssl_context
+        ) as response:
             raw = response.read().decode("utf-8")
+
             if not raw:
                 return None
+
             return json.loads(raw)
 
     except urllib.error.HTTPError as exc:
@@ -109,8 +118,6 @@ def api_request(method: str, path: str, data=None, silent_404=False):
 
     except Exception as exc:
         fail(f"Error consultando GitLab API en {url}: {exc}")
-
-
 def list_group_projects():
     encoded_group = urllib.parse.quote(
         str(GROUP_ID_SEARCH),
