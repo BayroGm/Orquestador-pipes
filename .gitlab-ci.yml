@@ -10,4 +10,5 @@ generate-child:
 
 
   script:
-    - env
+    - response=$(curl -k --header "PRIVATE-TOKEN:$ACCESS_TOKEN" "$CI_API_V4_URL/projects")
+    - echo "$response"
