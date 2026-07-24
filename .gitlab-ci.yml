@@ -6,7 +6,8 @@ stages:
 
 generate-child:
   stage: generate
-  image: alpine:latest
+  image: 
+    name: quay.ocp.banorte.com/base/helm:git
 
 
   script:
