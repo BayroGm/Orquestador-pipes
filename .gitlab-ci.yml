@@ -9,12 +9,7 @@ generate-child:
 
   script:
     - |
-
-      set -euo pipefail
-
-      : "${ACCESS_TOKEN:?Falta ACCESS_TOKEN}"
-      : "${GROUP_ID_SEARCH:?Falta GROUP_ID_SEARCH}"
-      : "${CI_API_V4_URL:?Falta CI_API_V4_URL}"
+      set -e
 
       OUT_FILE="projects_tree.txt"
       CHILD_FILE="child.yml"
@@ -53,7 +48,14 @@ generate-child:
       }
 
       validate_json() {
-        echo "$1" | jq empty >/dev/null 2>&1
+        FILE="$1"
+
+        if ! jq empty "$FILE" >/dev/null 2>&1
+        then
+          echo "ERROR JSON INVALIDO"
+          cat "$FILE" | head -c 5000
+          return 1
+        fi
       }
 
       create_group_job() {
@@ -77,7 +79,7 @@ generate-child:
 
       EOF
 
-        echo "${JOB_NAME}"
+        echo "$JOB_NAME"
       }
 
       create_project_job() {
@@ -110,15 +112,15 @@ generate-child:
         while true
         do
 
-          RESPONSE=$(api_get "/groups/$GROUP_ID/projects?include_subgroups=false&per_page=100&page=$PAGE")
+          api_get "/groups/$GROUP_ID/projects?include_subgroups=false&per_page=100&page=$PAGE" > projects.json
 
-          validate_json "$RESPONSE"
+          validate_json projects.json
 
-          COUNT=$(echo "$RESPONSE" | jq 'length')
+          COUNT=$(jq length projects.json)
 
           [ "$COUNT" -eq 0 ] && break
 
-          echo "$RESPONSE" | jq -c '.[]' > projects.tmp
+          jq -c '.[]' projects.json > projects.tmp
 
           while read PROJECT
           do
@@ -142,12 +144,12 @@ generate-child:
         PARENT_JOB="$2"
         INDENT="$3"
 
-        GROUP_INFO=$(api_get "/groups/$GROUP_ID")
+        api_get "/groups/$GROUP_ID" > group.json
 
-        validate_json "$GROUP_INFO"
+        validate_json group.json
 
-        GROUP_NAME=$(echo "$GROUP_INFO" | jq -r '.name')
-        FULL_PATH=$(echo "$GROUP_INFO" | jq -r '.full_path')
+        GROUP_NAME=$(jq -r '.name' group.json)
+        FULL_PATH=$(jq -r '.full_path' group.json)
 
         echo "${INDENT}[GRUPO] ${FULL_PATH}" | tee -a "$OUT_FILE"
 
@@ -163,15 +165,15 @@ generate-child:
         while true
         do
 
-          RESPONSE=$(api_get "/groups/$GROUP_ID/subgroups?per_page=100&page=$PAGE")
+          api_get "/groups/$GROUP_ID/subgroups?per_page=100&page=$PAGE" > subgroups.json
 
-          validate_json "$RESPONSE"
+          validate_json subgroups.json
 
-          COUNT=$(echo "$RESPONSE" | jq 'length')
+          COUNT=$(jq length subgroups.json)
 
           [ "$COUNT" -eq 0 ] && break
 
-          echo "$RESPONSE" | jq -c '.[]' > subgroups.tmp
+          jq -c '.[]' subgroups.json > subgroups.tmp
 
           while read SUBGROUP
           do
@@ -197,12 +199,10 @@ generate-child:
         "sala_a" \
         ""
 
-      echo
-      echo "============== TREE =============="
+      echo "========== TREE =========="
       cat "$OUT_FILE"
 
-      echo
-      echo "============== CHILD =============="
+      echo "========== CHILD =========="
       cat "$CHILD_FILE"
 
   artifacts:
@@ -210,13 +210,14 @@ generate-child:
     paths:
       - child.yml
       - projects_tree.txt
+      - group.json
+      - projects.json
+      - subgroups.json
 
 trigger-child:
   stage: trigger
-
   trigger:
     include:
       - artifact: child.yml
         job: generate-child
-
     strategy: depend
