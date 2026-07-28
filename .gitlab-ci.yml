@@ -12,7 +12,22 @@ generate-child:
 
   script:
     - |
-      curl -s -k \
-        --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
-        "$CI_API_V4_URL/groups/$GROUP_ID_SEARCH/projects?include_subgroups=true&per_page=100" \
-      | jq -r '.[].name'
+      TOTAL=0
+
+      while true; do
+        RESPONSE=$(curl -s -k \
+          --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
+          "$CI_API_V4_URL/groups/$GROUP_ID_SEARCH/projects?include_subgroups=true&per_page=100&page=$PAGE")
+
+        COUNT=$(echo "$RESPONSE" | jq length)
+
+        [ "$COUNT" -eq 0 ] && break
+
+        TOTAL=$((TOTAL+COUNT))
+
+        echo "$RESPONSE" | jq -r '.[].name'
+
+        PAGE=$((PAGE+1))
+      done
+
+      echo "Total proyectos: $TOTAL"
