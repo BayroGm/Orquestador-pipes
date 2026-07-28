@@ -19,106 +19,106 @@ generate-child:
       ################################################
 
       cat > sala_a_001_100.yml <<EOF
-default:
-  image:
-    name: quay.ocp.banorte.com/base/helm:git
+          default:
+            image:
+              name: quay.ocp.banorte.com/base/helm:git
 
-stages:
-  - proyectos
-EOF
+          stages:
+            - proyectos
+          EOF
 
-      for i in $(seq 1 100)
-      do
+                for i in $(seq 1 100)
+                do
 
-        cat >> sala_a_001_100.yml <<EOF
+                  cat >> sala_a_001_100.yml <<EOF
 
-proyecto_${i}:
-  stage: proyectos
-  script:
-    - echo "Proyecto ${i} Sala A"
+          proyecto_${i}:
+            stage: proyectos
+            script:
+              - echo "Proyecto ${i} Sala A"
 
-EOF
+          EOF
 
-      done
+                done
 
-      ################################################
-      # SALA A 101-200
-      ################################################
+                ################################################
+                # SALA A 101-200
+                ################################################
 
-      cat > sala_a_101_200.yml <<EOF
-default:
-  image:
-    name: quay.ocp.banorte.com/base/helm:git
+                cat > sala_a_101_200.yml <<EOF
+          default:
+            image:
+              name: quay.ocp.banorte.com/base/helm:git
 
-stages:
-  - proyectos
-EOF
+          stages:
+            - proyectos
+          EOF
 
-      for i in $(seq 101 200)
-      do
+                for i in $(seq 101 200)
+                do
 
-        cat >> sala_a_101_200.yml <<EOF
+                  cat >> sala_a_101_200.yml <<EOF
 
-proyecto_${i}:
-  stage: proyectos
-  script:
-    - echo "Proyecto ${i} Sala A"
+          proyecto_${i}:
+            stage: proyectos
+            script:
+              - echo "Proyecto ${i} Sala A"
 
-EOF
+          EOF
 
-      done
+                done
 
-      ################################################
-      # SALA B 1-100
-      ################################################
+                ################################################
+                # SALA B 1-100
+                ################################################
 
-      cat > sala_b_001_100.yml <<EOF
-default:
-  image:
-    name: quay.ocp.banorte.com/base/helm:git
+                cat > sala_b_001_100.yml <<EOF
+          default:
+            image:
+              name: quay.ocp.banorte.com/base/helm:git
 
-stages:
-  - proyectos
-EOF
+          stages:
+            - proyectos
+          EOF
 
-      for i in $(seq 1 100)
-      do
+                for i in $(seq 1 100)
+                do
 
-        cat >> sala_b_001_100.yml <<EOF
+                  cat >> sala_b_001_100.yml <<EOF
 
-proyecto_${i}:
-  stage: proyectos
-  script:
-    - echo "Proyecto ${i} Sala B"
+          proyecto_${i}:
+            stage: proyectos
+            script:
+              - echo "Proyecto ${i} Sala B"
 
-EOF
+          EOF
 
-      done
+                done
 
-      ################################################
-      # SALA B 101-200
-      ################################################
+                ################################################
+                # SALA B 101-200
+                ################################################
 
-      cat > sala_b_101_200.yml <<EOF
-default:
-  image:
-    name: quay.ocp.banorte.com/base/helm:git
+                cat > sala_b_101_200.yml <<EOF
+          default:
+            image:
+              name: quay.ocp.banorte.com/base/helm:git
 
-stages:
-  - proyectos
-EOF
+          stages:
+            - proyectos
+          EOF
 
-      for i in $(seq 101 200)
-      do
+                for i in $(seq 101 200)
+                do
 
-        cat >> sala_b_101_200.yml <<EOF
+                  cat >> sala_b_101_200.yml <<EOF
 
-proyecto_${i}:
-  stage: proyectos
-  script:
-    - echo "Proyecto ${i} Sala B"
+          proyecto_${i}:
+            stage: proyectos
+            script:
+              - echo "Proyecto ${i} Sala B"
 
-EOF
+          EOF
 
       done
 
