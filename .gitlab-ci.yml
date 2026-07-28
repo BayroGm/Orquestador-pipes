@@ -42,91 +42,91 @@ generate-child:
       echo "Grupo raíz encontrado: $ROOT_FULL_PATH"
 
       cat > "$CHILD_FILE" <<EOF
-stages:
-  - dev
-  - qa
-  - desarrollo
-EOF
+      stages:
+        - dev
+        - qa
+        - desarrollo
+      EOF
 
-      sanitize() {
-        echo "$1" \
-          | tr '[:upper:]' '[:lower:]' \
-          | sed 's#[ /.-]#_#g' \
-          | sed 's#[^a-z0-9_]##g' \
-          | sed 's#_#__#g' \
-          | cut -c1-50
-      }
+            sanitize() {
+              echo "$1" \
+                | tr '[:upper:]' '[:lower:]' \
+                | sed 's#[ /.-]#_#g' \
+                | sed 's#[^a-z0-9_]##g' \
+                | sed 's#_#__#g' \
+                | cut -c1-50
+            }
 
-      key_of() {
-        printf "%s" "$1" | cksum | awk '{print $1}'
-      }
+            key_of() {
+              printf "%s" "$1" | cksum | awk '{print $1}'
+            }
 
-      escape_msg() {
-        printf "%s" "$1" | sed 's/"/\\"/g'
-      }
+            escape_msg() {
+              printf "%s" "$1" | sed 's/"/\\"/g'
+            }
 
-      add_job() {
-        JOB_NAME="$1"
-        STAGE_NAME="$2"
-        PARENT_JOB="$3"
-        MESSAGE="$4"
+            add_job() {
+              JOB_NAME="$1"
+              STAGE_NAME="$2"
+              PARENT_JOB="$3"
+              MESSAGE="$4"
 
-        SAFE_MESSAGE=$(escape_msg "$MESSAGE")
+              SAFE_MESSAGE=$(escape_msg "$MESSAGE")
 
-        if [ -n "$PARENT_JOB" ]; then
-          cat >> "$CHILD_FILE" <<EOF
+              if [ -n "$PARENT_JOB" ]; then
+                cat >> "$CHILD_FILE" <<EOF
 
-$JOB_NAME:
-  stage: $STAGE_NAME
-  needs:
-    - $PARENT_JOB
-  script:
-    - echo "$SAFE_MESSAGE"
-EOF
-        else
-          cat >> "$CHILD_FILE" <<EOF
+      $JOB_NAME:
+        stage: $STAGE_NAME
+        needs:
+          - $PARENT_JOB
+        script:
+          - echo "$SAFE_MESSAGE"
+      EOF
+              else
+                cat >> "$CHILD_FILE" <<EOF
 
-$JOB_NAME:
-  stage: $STAGE_NAME
-  script:
-    - echo "$SAFE_MESSAGE"
-EOF
-        fi
-      }
+      $JOB_NAME:
+        stage: $STAGE_NAME
+        script:
+          - echo "$SAFE_MESSAGE"
+      EOF
+              fi
+            }
 
-      echo "Descargando proyectos del grupo y subgrupos..."
+            echo "Descargando proyectos del grupo y subgrupos..."
 
-      PAGE=1
-      TOTAL_PROJECTS=0
+            PAGE=1
+            TOTAL_PROJECTS=0
 
-      while true
-      do
-        echo "Consultando página $PAGE"
+            while true
+            do
+              echo "Consultando página $PAGE"
 
-        curl -s -k \
-          --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
-          "$CI_API_V4_URL/groups/$GROUP_ID_SEARCH/projects?include_subgroups=true&per_page=100&page=$PAGE" \
-          > "projects_page_${PAGE}.json"
+              curl -s -k \
+                --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
+                "$CI_API_V4_URL/groups/$GROUP_ID_SEARCH/projects?include_subgroups=true&per_page=100&page=$PAGE" \
+                > "projects_page_${PAGE}.json"
 
-        if ! jq empty "projects_page_${PAGE}.json" >/dev/null 2>&1; then
-          echo "ERROR: respuesta inválida consultando proyectos página $PAGE"
-          head -c 5000 "projects_page_${PAGE}.json"
-          exit 1
-        fi
+              if ! jq empty "projects_page_${PAGE}.json" >/dev/null 2>&1; then
+                echo "ERROR: respuesta inválida consultando proyectos página $PAGE"
+                head -c 5000 "projects_page_${PAGE}.json"
+                exit 1
+              fi
 
-        COUNT=$(jq length "projects_page_${PAGE}.json")
+              COUNT=$(jq length "projects_page_${PAGE}.json")
 
-        if [ "$COUNT" -eq 0 ]; then
-          break
-        fi
+              if [ "$COUNT" -eq 0 ]; then
+                break
+              fi
 
-        jq -r '.[] | [.id, .name, .namespace.full_path] | @tsv' "projects_page_${PAGE}.json" >> "$PROJECTS_TSV"
+              jq -r '.[] | [.id, .name, .namespace.full_path] | @tsv' "projects_page_${PAGE}.json" >> "$PROJECTS_TSV"
 
-        TOTAL_PROJECTS=$((TOTAL_PROJECTS + COUNT))
-        PAGE=$((PAGE + 1))
-      done
+              TOTAL_PROJECTS=$((TOTAL_PROJECTS + COUNT))
+              PAGE=$((PAGE + 1))
+            done
 
-      echo "Total proyectos encontrados: $TOTAL_PROJECTS"
+            echo "Total proyectos encontrados $TOTAL_PROJECTS"
 
       if [ "$TOTAL_PROJECTS" -eq 0 ]; then
         echo "No se encontraron proyectos."
