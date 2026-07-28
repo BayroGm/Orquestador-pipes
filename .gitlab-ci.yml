@@ -1,5 +1,6 @@
 stages:
   - generate
+  - trigger
 
 generate-child:
   stage: generate
@@ -8,20 +9,45 @@ generate-child:
 
   script:
     - |
-      set -u
 
-      : "${ACCESS_TOKEN:?Falta variable ACCESS_TOKEN}"
-      : "${GROUP_ID_SEARCH:?Falta variable GROUP_ID_SEARCH}"
-      : "${CI_API_V4_URL:?Falta variable CI_API_V4_URL}"
+      set -euo pipefail
+
+      : "${ACCESS_TOKEN:?Falta ACCESS_TOKEN}"
+      : "${GROUP_ID_SEARCH:?Falta GROUP_ID_SEARCH}"
+      : "${CI_API_V4_URL:?Falta CI_API_V4_URL}"
 
       OUT_FILE="projects_tree.txt"
-      : > "$OUT_FILE"
+      CHILD_FILE="child.yml"
 
-      TOTAL_GROUPS=0
-      TOTAL_PROJECTS=0
+      > "$OUT_FILE"
+
+      cat > "$CHILD_FILE" <<EOF
+      stages:
+        - dev
+        - qa
+        - desarrollo
+
+      sala_a:
+        stage: dev
+        script:
+          - echo "Sala A"
+
+      sala_b:
+        stage: dev
+        script:
+          - echo "Sala B"
+
+      EOF
+
+      sanitize() {
+        echo "$1" \
+          | tr '[:upper:]' '[:lower:]' \
+          | sed 's#[ /.-]#_#g' \
+          | sed 's#[^a-z0-9_]##g'
+      }
 
       api_get() {
-        curl -sS -k \
+        curl -s -k \
           --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
           "$CI_API_V4_URL$1"
       }
@@ -30,110 +56,167 @@ generate-child:
         echo "$1" | jq empty >/dev/null 2>&1
       }
 
-      print_projects_from_group() {
-        GROUP_ID="$1"
-        INDENT="$2"
-        PAGE=1
+      create_group_job() {
 
-        while true; do
-          RESPONSE=$(api_get "/groups/$GROUP_ID/projects?include_subgroups=false&per_page=100&page=$PAGE")
+        GROUP_NAME="$1"
+        PARENT_JOB="$2"
+        GROUP_ID="$3"
 
-          if ! validate_json "$RESPONSE"; then
-            echo "ERROR: respuesta no valida al consultar proyectos del grupo $GROUP_ID"
-            echo "$RESPONSE"
-            exit 1
-          fi
+        SAFE_GROUP=$(sanitize "$GROUP_NAME")
 
-          COUNT=$(echo "$RESPONSE" | jq 'length')
+        JOB_NAME="group_${SAFE_GROUP}_${GROUP_ID}"
 
-          if [ "$COUNT" -eq 0 ]; then
-            break
-          fi
+        cat >> "$CHILD_FILE" <<EOF
 
-          echo "$RESPONSE" | jq -r '.[].name' | while IFS= read -r PROJECT_NAME; do
-            echo "${INDENT}  - ${PROJECT_NAME}" | tee -a "$OUT_FILE"
-          done
+      ${JOB_NAME}:
+        stage: qa
+        needs:
+          - ${PARENT_JOB}
+        script:
+          - echo "GRUPO ${GROUP_NAME}"
 
-          TOTAL_PROJECTS=$((TOTAL_PROJECTS + COUNT))
-          PAGE=$((PAGE + 1))
-        done
+      EOF
+
+        echo "${JOB_NAME}"
       }
 
-      print_subgroups_recursive() {
+      create_project_job() {
+
+        PROJECT_NAME="$1"
+        PARENT_JOB="$2"
+
+        SAFE_PROJECT=$(sanitize "$PROJECT_NAME")
+
+        cat >> "$CHILD_FILE" <<EOF
+
+      project_${SAFE_PROJECT}:
+        stage: desarrollo
+        needs:
+          - ${PARENT_JOB}
+        script:
+          - echo "PROYECTO ${PROJECT_NAME}"
+
+      EOF
+      }
+
+      print_projects_from_group() {
+
         GROUP_ID="$1"
-        INDENT="$2"
+        PARENT_JOB="$2"
+        INDENT="$3"
+
         PAGE=1
 
-        while true; do
-          RESPONSE=$(api_get "/groups/$GROUP_ID/subgroups?per_page=100&page=$PAGE")
+        while true
+        do
 
-          if ! validate_json "$RESPONSE"; then
-            echo "ERROR: respuesta no valida al consultar subgrupos del grupo $GROUP_ID"
-            echo "$RESPONSE"
-            exit 1
-          fi
+          RESPONSE=$(api_get "/groups/$GROUP_ID/projects?include_subgroups=false&per_page=100&page=$PAGE")
+
+          validate_json "$RESPONSE"
 
           COUNT=$(echo "$RESPONSE" | jq 'length')
 
-          if [ "$COUNT" -eq 0 ]; then
-            break
-          fi
+          [ "$COUNT" -eq 0 ] && break
 
-          TMP_SUBGROUPS="subgroups_${GROUP_ID}_${PAGE}.txt"
-          echo "$RESPONSE" | jq -r '.[] | "\(.id)|\(.full_path)"' > "$TMP_SUBGROUPS"
+          echo "$RESPONSE" | jq -c '.[]' > projects.tmp
 
-          while IFS='|' read -r SUBGROUP_ID SUBGROUP_PATH; do
-            if [ -n "$SUBGROUP_ID" ]; then
-              print_group_tree "$SUBGROUP_ID" "${INDENT}  "
-            fi
-          done < "$TMP_SUBGROUPS"
+          while read PROJECT
+          do
 
-          PAGE=$((PAGE + 1))
+            PROJECT_NAME=$(echo "$PROJECT" | jq -r '.name')
+
+            echo "${INDENT}- ${PROJECT_NAME}" | tee -a "$OUT_FILE"
+
+            create_project_job "$PROJECT_NAME" "$PARENT_JOB"
+
+          done < projects.tmp
+
+          PAGE=$((PAGE+1))
+
         done
       }
 
       print_group_tree() {
+
         GROUP_ID="$1"
-        INDENT="$2"
+        PARENT_JOB="$2"
+        INDENT="$3"
 
         GROUP_INFO=$(api_get "/groups/$GROUP_ID")
 
-        if ! validate_json "$GROUP_INFO"; then
-          echo "ERROR: respuesta no valida al consultar grupo $GROUP_ID"
-          echo "$GROUP_INFO"
-          exit 1
-        fi
+        validate_json "$GROUP_INFO"
 
-        GROUP_NAME=$(echo "$GROUP_INFO" | jq -r '.full_path // .name // empty')
+        GROUP_NAME=$(echo "$GROUP_INFO" | jq -r '.name')
+        FULL_PATH=$(echo "$GROUP_INFO" | jq -r '.full_path')
 
-        if [ -z "$GROUP_NAME" ]; then
-          GROUP_NAME="Grupo-$GROUP_ID"
-        fi
+        echo "${INDENT}[GRUPO] ${FULL_PATH}" | tee -a "$OUT_FILE"
 
-        echo "${INDENT}[GRUPO] ${GROUP_NAME}  ID=${GROUP_ID}" | tee -a "$OUT_FILE"
+        GROUP_JOB=$(create_group_job "$GROUP_NAME" "$PARENT_JOB" "$GROUP_ID")
 
-        TOTAL_GROUPS=$((TOTAL_GROUPS + 1))
+        print_projects_from_group \
+          "$GROUP_ID" \
+          "$GROUP_JOB" \
+          "${INDENT}  "
 
-        print_projects_from_group "$GROUP_ID" "$INDENT"
-        print_subgroups_recursive "$GROUP_ID" "$INDENT"
+        PAGE=1
+
+        while true
+        do
+
+          RESPONSE=$(api_get "/groups/$GROUP_ID/subgroups?per_page=100&page=$PAGE")
+
+          validate_json "$RESPONSE"
+
+          COUNT=$(echo "$RESPONSE" | jq 'length')
+
+          [ "$COUNT" -eq 0 ] && break
+
+          echo "$RESPONSE" | jq -c '.[]' > subgroups.tmp
+
+          while read SUBGROUP
+          do
+
+            SUBGROUP_ID=$(echo "$SUBGROUP" | jq -r '.id')
+
+            print_group_tree \
+              "$SUBGROUP_ID" \
+              "$GROUP_JOB" \
+              "${INDENT}  "
+
+          done < subgroups.tmp
+
+          PAGE=$((PAGE+1))
+
+        done
       }
 
-      echo "Consultando grupo raiz: $GROUP_ID_SEARCH"
-      echo
+      echo "Consultando grupo raíz $GROUP_ID_SEARCH"
 
-      print_group_tree "$GROUP_ID_SEARCH" ""
-
-      echo
-      echo "Resumen:"
-      echo "Total grupos encontrados: $TOTAL_GROUPS"
-      echo "Total proyectos encontrados: $TOTAL_PROJECTS"
+      print_group_tree \
+        "$GROUP_ID_SEARCH" \
+        "sala_a" \
+        ""
 
       echo
-      echo "Archivo generado: $OUT_FILE"
+      echo "============== TREE =============="
       cat "$OUT_FILE"
+
+      echo
+      echo "============== CHILD =============="
+      cat "$CHILD_FILE"
 
   artifacts:
     when: always
     paths:
+      - child.yml
       - projects_tree.txt
-    expire_in: 1 week
+
+trigger-child:
+  stage: trigger
+
+  trigger:
+    include:
+      - artifact: child.yml
+        job: generate-child
+
+    strategy: depend
