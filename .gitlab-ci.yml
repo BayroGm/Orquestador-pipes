@@ -3,147 +3,185 @@ default:
     name: quay.ocp.banorte.com/base/helm:git
 
 stages:
+  - generate
   - dev
   - qa
   - produccion
 
 generate-child:
-  stage: dev
+  stage: generate
 
   script:
     - |
 
-      cat > sala_a.yml <<EOF
-      default:
-        image:
-          name: quay.ocp.banorte.com/base/helm:git
+      ################################################
+      # SALA A 1-100
+      ################################################
 
-      stages:
-        - proyectos
+      cat > sala_a_001_100.yml <<EOF
+default:
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
 
-      proyecto_1:
-        stage: proyectos
-        script:
-          - echo "Proyecto 1 Sala A"
+stages:
+  - proyectos
+EOF
 
-      proyecto_2:
-        stage: proyectos
-        script:
-          - echo "Proyecto 2 Sala A"
+      for i in $(seq 1 100)
+      do
 
-      proyecto_3:
-        stage: proyectos
-        script:
-          - echo "Proyecto 3 Sala A"
+        cat >> sala_a_001_100.yml <<EOF
 
-      proyecto_4:
-        stage: proyectos
-        script:
-          - echo "Proyecto 4 Sala A"
+proyecto_${i}:
+  stage: proyectos
+  script:
+    - echo "Proyecto ${i} Sala A"
 
-      proyecto_5:
-        stage: proyectos
-        script:
-          - echo "Proyecto 5 Sala A"
-      EOF
+EOF
 
-      cat > sala_b.yml <<EOF
-      default:
-        image:
-          name: quay.ocp.banorte.com/base/helm:git
+      done
 
-      stages:
-        - proyectos
+      ################################################
+      # SALA A 101-200
+      ################################################
 
-      proyecto_6:
-        stage: proyectos
-        script:
-          - echo "Proyecto 6 Sala B"
+      cat > sala_a_101_200.yml <<EOF
+default:
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
 
-      proyecto_7:
-        stage: proyectos
-        script:
-          - echo "Proyecto 7 Sala B"
+stages:
+  - proyectos
+EOF
 
-      proyecto_8:
-        stage: proyectos
-        script:
-          - echo "Proyecto 8 Sala B"
+      for i in $(seq 101 200)
+      do
 
-      proyecto_9:
-        stage: proyectos
-        script:
-          - echo "Proyecto 9 Sala B"
+        cat >> sala_a_101_200.yml <<EOF
 
-      proyecto_10:
-        stage: proyectos
-        script:
-          - echo "Proyecto 10 Sala B"
-      EOF
+proyecto_${i}:
+  stage: proyectos
+  script:
+    - echo "Proyecto ${i} Sala A"
+
+EOF
+
+      done
+
+      ################################################
+      # SALA B 1-100
+      ################################################
+
+      cat > sala_b_001_100.yml <<EOF
+default:
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
+
+stages:
+  - proyectos
+EOF
+
+      for i in $(seq 1 100)
+      do
+
+        cat >> sala_b_001_100.yml <<EOF
+
+proyecto_${i}:
+  stage: proyectos
+  script:
+    - echo "Proyecto ${i} Sala B"
+
+EOF
+
+      done
+
+      ################################################
+      # SALA B 101-200
+      ################################################
+
+      cat > sala_b_101_200.yml <<EOF
+default:
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
+
+stages:
+  - proyectos
+EOF
+
+      for i in $(seq 101 200)
+      do
+
+        cat >> sala_b_101_200.yml <<EOF
+
+proyecto_${i}:
+  stage: proyectos
+  script:
+    - echo "Proyecto ${i} Sala B"
+
+EOF
+
+      done
 
   artifacts:
     paths:
-      - sala_a.yml
-      - sala_b.yml
+      - "*.yml"
 
-#####################################
+###################################
 # DEV
-#####################################
+###################################
 
-dev_proyecto_1:
+dev_grupo_001_100:
   stage: dev
   script:
-    - echo "DEV"
+    - echo "Grupo DEV 1-100"
 
-dev_proyecto_2:
+dev_grupo_101_200:
   stage: dev
   script:
-    - echo "DEV"
+    - echo "Grupo DEV 101-200"
 
-#####################################
+###################################
 # QA
-#####################################
+###################################
 
-qa_proyecto_1:
+qa_grupo_001_100:
   stage: qa
   needs:
-    - dev_proyecto_1
+    - dev_grupo_001_100
   script:
-    - echo "QA"
+    - echo "Grupo QA 1-100"
 
-qa_proyecto_2:
+qa_grupo_101_200:
   stage: qa
   needs:
-    - dev_proyecto_2
+    - dev_grupo_101_200
   script:
-    - echo "QA"
+    - echo "Grupo QA 101-200"
 
-#####################################
+###################################
 # PRODUCCION
-#####################################
+###################################
 
 sala_a:
   stage: produccion
-  needs:
-    - generate-child
-    - qa_proyecto_1
 
   trigger:
     include:
-      - artifact: sala_a.yml
+      - artifact: sala_a_001_100.yml
+        job: generate-child
+      - artifact: sala_a_101_200.yml
         job: generate-child
 
     strategy: depend
 
 sala_b:
   stage: produccion
-  needs:
-    - generate-child
-    - qa_proyecto_2
 
   trigger:
     include:
-      - artifact: sala_b.yml
+      - artifact: sala_b_001_100.yml
+        job: generate-child
+      - artifact: sala_b_101_200.yml
         job: generate-child
 
     strategy: depend
