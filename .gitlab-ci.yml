@@ -11,5 +11,14 @@ generate-child:
 
 
   script:
-    - response=$(curl -k --header "PRIVATE-TOKEN:$ACCESS_TOKEN" "$CI_API_V4_URL/projects")
-    - echo "$response"
+    - |
+      PROJECTS=$(curl -s -k \
+        --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
+        "$CI_API_V4_URL/groups/$GROUP_ID_SEARCH/projects?include_subgroups=true&per_page=100")
+
+      echo "$PROJECTS" | jq -c '.[]' | while read project; do
+        PROJECT_ID=$(echo "$project" | jq -r '.id')
+        PROJECT_NAME=$(echo "$project" | jq -r '.name')
+
+        echo "Proyecto: $PROJECT_NAME ($PROJECT_ID)"
+      done
