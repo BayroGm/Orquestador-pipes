@@ -7,148 +7,143 @@ stages:
   - qa
   - produccion
 
-####################################
+generate-child:
+  stage: dev
+
+  script:
+    - |
+
+      cat > sala_a.yml <<EOF
+      default:
+        image:
+          name: quay.ocp.banorte.com/base/helm:git
+
+      stages:
+        - proyectos
+
+      proyecto_1:
+        stage: proyectos
+        script:
+          - echo "Proyecto 1 Sala A"
+
+      proyecto_2:
+        stage: proyectos
+        script:
+          - echo "Proyecto 2 Sala A"
+
+      proyecto_3:
+        stage: proyectos
+        script:
+          - echo "Proyecto 3 Sala A"
+
+      proyecto_4:
+        stage: proyectos
+        script:
+          - echo "Proyecto 4 Sala A"
+
+      proyecto_5:
+        stage: proyectos
+        script:
+          - echo "Proyecto 5 Sala A"
+      EOF
+
+      cat > sala_b.yml <<EOF
+      default:
+        image:
+          name: quay.ocp.banorte.com/base/helm:git
+
+      stages:
+        - proyectos
+
+      proyecto_6:
+        stage: proyectos
+        script:
+          - echo "Proyecto 6 Sala B"
+
+      proyecto_7:
+        stage: proyectos
+        script:
+          - echo "Proyecto 7 Sala B"
+
+      proyecto_8:
+        stage: proyectos
+        script:
+          - echo "Proyecto 8 Sala B"
+
+      proyecto_9:
+        stage: proyectos
+        script:
+          - echo "Proyecto 9 Sala B"
+
+      proyecto_10:
+        stage: proyectos
+        script:
+          - echo "Proyecto 10 Sala B"
+      EOF
+
+  artifacts:
+    paths:
+      - sala_a.yml
+      - sala_b.yml
+
+#####################################
 # DEV
-####################################
+#####################################
 
 dev_proyecto_1:
   stage: dev
   script:
-    - echo "Proyecto 1 DEV"
+    - echo "DEV"
 
 dev_proyecto_2:
   stage: dev
   script:
-    - echo "Proyecto 2 DEV"
+    - echo "DEV"
 
-dev_proyecto_3:
-  stage: dev
-  script:
-    - echo "Proyecto 3 DEV"
-
-dev_proyecto_4:
-  stage: dev
-  script:
-    - echo "Proyecto 4 DEV"
-
-dev_proyecto_5:
-  stage: dev
-  script:
-    - echo "Proyecto 5 DEV"
-
-####################################
+#####################################
 # QA
-####################################
+#####################################
 
 qa_proyecto_1:
   stage: qa
   needs:
     - dev_proyecto_1
   script:
-    - echo "Proyecto 1 QA"
+    - echo "QA"
 
 qa_proyecto_2:
   stage: qa
   needs:
     - dev_proyecto_2
   script:
-    - echo "Proyecto 2 QA"
+    - echo "QA"
 
-qa_proyecto_3:
-  stage: qa
-  needs:
-    - dev_proyecto_3
-  script:
-    - echo "Proyecto 3 QA"
+#####################################
+# PRODUCCION
+#####################################
 
-qa_proyecto_4:
-  stage: qa
-  needs:
-    - dev_proyecto_4
-  script:
-    - echo "Proyecto 4 QA"
-
-qa_proyecto_5:
-  stage: qa
-  needs:
-    - dev_proyecto_5
-  script:
-    - echo "Proyecto 5 QA"
-
-####################################
-# PRODUCCION SALA A
-####################################
-
-prod_sala_a_proyecto_1:
+sala_a:
   stage: produccion
   needs:
+    - generate-child
     - qa_proyecto_1
-  script:
-    - echo "Proyecto 1 Sala A"
 
-prod_sala_a_proyecto_2:
+  trigger:
+    include:
+      - artifact: sala_a.yml
+        job: generate-child
+
+    strategy: depend
+
+sala_b:
   stage: produccion
   needs:
+    - generate-child
     - qa_proyecto_2
-  script:
-    - echo "Proyecto 2 Sala A"
 
-prod_sala_a_proyecto_3:
-  stage: produccion
-  needs:
-    - qa_proyecto_3
-  script:
-    - echo "Proyecto 3 Sala A"
+  trigger:
+    include:
+      - artifact: sala_b.yml
+        job: generate-child
 
-prod_sala_a_proyecto_4:
-  stage: produccion
-  needs:
-    - qa_proyecto_4
-  script:
-    - echo "Proyecto 4 Sala A"
-
-prod_sala_a_proyecto_5:
-  stage: produccion
-  needs:
-    - qa_proyecto_5
-  script:
-    - echo "Proyecto 5 Sala A"
-
-####################################
-# PRODUCCION SALA B
-####################################
-
-prod_sala_b_proyecto_6:
-  stage: produccion
-  needs:
-    - qa_proyecto_1
-  script:
-    - echo "Proyecto 6 Sala B"
-
-prod_sala_b_proyecto_7:
-  stage: produccion
-  needs:
-    - qa_proyecto_2
-  script:
-    - echo "Proyecto 7 Sala B"
-
-prod_sala_b_proyecto_8:
-  stage: produccion
-  needs:
-    - qa_proyecto_3
-  script:
-    - echo "Proyecto 8 Sala B"
-
-prod_sala_b_proyecto_9:
-  stage: produccion
-  needs:
-    - qa_proyecto_4
-  script:
-    - echo "Proyecto 9 Sala B"
-
-prod_sala_b_proyecto_10:
-  stage: produccion
-  needs:
-    - qa_proyecto_5
-  script:
-    - echo "Proyecto 10 Sala B"
+    strategy: depend
