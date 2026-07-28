@@ -4,6 +4,7 @@ stages:
 
 
 
+
 generate-child:
   stage: generate
   image:
@@ -11,24 +12,7 @@ generate-child:
 
   script:
     - |
-
-      echo "GROUP_ID_SEARCH=$GROUP_ID_SEARCH"
-
-      RESPONSE=$(curl -s -k \
+      curl -s -k \
         --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
-        "$CI_API_V4_URL/groups/$GROUP_ID_SEARCH/projects?include_subgroups=true&per_page=100")
-
-      echo "$RESPONSE" > response.json
-
-      echo "Primeros 1000 caracteres:"
-      head -c 1000 response.json
-      echo
-
-      jq . response.json
-
-      jq -c '.[]' response.json | while read project; do
-        PROJECT_ID=$(echo "$project" | jq -r '.id')
-        PROJECT_NAME=$(echo "$project" | jq -r '.name')
-
-        echo "Proyecto: $PROJECT_NAME ($PROJECT_ID)"
-      done
+        "$CI_API_V4_URL/groups/$GROUP_ID_SEARCH/projects?include_subgroups=true&per_page=100" \
+      | jq -r '.[].name'
