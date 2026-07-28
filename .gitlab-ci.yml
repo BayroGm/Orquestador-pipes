@@ -1,26 +1,35 @@
 stages:
-  - generate
+  - test
 
-generate-child:
-  stage: generate
+test-api:
+  stage: test
 
   image:
     name: quay.ocp.banorte.com/base/helm:git
 
   script:
     - |
+      set -e
 
-      set +e
+      echo "GROUP_ID_SEARCH=$GROUP_ID_SEARCH"
 
       curl -s -k \
         --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
-        "$CI_API_V4_URL/groups/$GROUP_ID"]*"' projects.json | wc -l
+        "$CI_API_V4_URL/groups/$GROUP_ID_SEARCH/projects?include_subgroups=true&per_page=100" \
+        > projects.json
 
-      echo "===== PROYECTOS ====="
+      echo "===== ARCHIVO ====="
 
-      grep -o '"name":"[^"]*"' projects.json \
-      | sed 's/"name":"//g' \
-      | sed 's/"//g'
+      ls -lh projects.json
+
+      echo "===== PRIMEROS 5000 ====="
+
+      head -c 5000 projects.json
+
+      echo
+      echo "===== VALIDACION ====="
+
+      jq length projects.json
 
   artifacts:
     when: always
