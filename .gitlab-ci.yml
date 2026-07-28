@@ -1,311 +1,154 @@
+default:
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
+
 stages:
   - dev
   - qa
-  - desarrollo
+  - produccion
 
 ####################################
 # DEV
 ####################################
 
-dev_sala_a:
+dev_proyecto_1:
   stage: dev
   script:
-    - echo "Sala A"
+    - echo "Proyecto 1 DEV"
 
-dev_sala_b:
+dev_proyecto_2:
   stage: dev
   script:
-    - echo "Sala B"
+    - echo "Proyecto 2 DEV"
+
+dev_proyecto_3:
+  stage: dev
+  script:
+    - echo "Proyecto 3 DEV"
+
+dev_proyecto_4:
+  stage: dev
+  script:
+    - echo "Proyecto 4 DEV"
+
+dev_proyecto_5:
+  stage: dev
+  script:
+    - echo "Proyecto 5 DEV"
 
 ####################################
-# QA - GRUPOS
+# QA
 ####################################
 
-grupo_python_apis:
+qa_proyecto_1:
   stage: qa
   needs:
-    - dev_sala_a
+    - dev_proyecto_1
   script:
-    - echo "python-apis"
+    - echo "Proyecto 1 QA"
 
-grupo_mca_analitica:
+qa_proyecto_2:
   stage: qa
   needs:
-    - dev_sala_a
+    - dev_proyecto_2
   script:
-    - echo "mca-analitica"
+    - echo "Proyecto 2 QA"
 
-grupo_aprobadores:
+qa_proyecto_3:
   stage: qa
   needs:
-    - dev_sala_b
+    - dev_proyecto_3
   script:
-    - echo "aprobadores"
+    - echo "Proyecto 3 QA"
 
-grupo_ace12:
+qa_proyecto_4:
   stage: qa
   needs:
-    - dev_sala_b
+    - dev_proyecto_4
   script:
-    - echo "ace12"
+    - echo "Proyecto 4 QA"
 
-grupo_ace13:
+qa_proyecto_5:
   stage: qa
   needs:
-    - dev_sala_b
+    - dev_proyecto_5
   script:
-    - echo "ace13"
+    - echo "Proyecto 5 QA"
 
 ####################################
-# DESARROLLO PROYECTOS
+# PRODUCCION SALA A
 ####################################
 
-project_01:
-  stage: desarrollo
-  needs: [grupo_python_apis]
-  script: ["echo proyecto 01"]
+prod_sala_a_proyecto_1:
+  stage: produccion
+  needs:
+    - qa_proyecto_1
+  script:
+    - echo "Proyecto 1 Sala A"
 
-project_02:
-  stage: desarrollo
-  needs: [grupo_python_apis]
-  script: ["echo proyecto 02"]
+prod_sala_a_proyecto_2:
+  stage: produccion
+  needs:
+    - qa_proyecto_2
+  script:
+    - echo "Proyecto 2 Sala A"
 
-project_03:
-  stage: desarrollo
-  needs: [grupo_python_apis]
-  script: ["echo proyecto 03"]
+prod_sala_a_proyecto_3:
+  stage: produccion
+  needs:
+    - qa_proyecto_3
+  script:
+    - echo "Proyecto 3 Sala A"
 
-project_04:
-  stage: desarrollo
-  needs: [grupo_python_apis]
-  script: ["echo proyecto 04"]
+prod_sala_a_proyecto_4:
+  stage: produccion
+  needs:
+    - qa_proyecto_4
+  script:
+    - echo "Proyecto 4 Sala A"
 
-project_05:
-  stage: desarrollo
-  needs: [grupo_python_apis]
-  script: ["echo proyecto 05"]
+prod_sala_a_proyecto_5:
+  stage: produccion
+  needs:
+    - qa_proyecto_5
+  script:
+    - echo "Proyecto 5 Sala A"
 
-project_06:
-  stage: desarrollo
-  needs: [grupo_python_apis]
-  script: ["echo proyecto 06"]
+####################################
+# PRODUCCION SALA B
+####################################
 
-project_07:
-  stage: desarrollo
-  needs: [grupo_python_apis]
-  script: ["echo proyecto 07"]
+prod_sala_b_proyecto_6:
+  stage: produccion
+  needs:
+    - qa_proyecto_1
+  script:
+    - echo "Proyecto 6 Sala B"
 
-project_08:
-  stage: desarrollo
-  needs: [grupo_python_apis]
-  script: ["echo proyecto 08"]
+prod_sala_b_proyecto_7:
+  stage: produccion
+  needs:
+    - qa_proyecto_2
+  script:
+    - echo "Proyecto 7 Sala B"
 
-project_09:
-  stage: desarrollo
-  needs: [grupo_python_apis]
-  script: ["echo proyecto 09"]
+prod_sala_b_proyecto_8:
+  stage: produccion
+  needs:
+    - qa_proyecto_3
+  script:
+    - echo "Proyecto 8 Sala B"
 
-project_10:
-  stage: desarrollo
-  needs: [grupo_python_apis]
-  script: ["echo proyecto 10"]
+prod_sala_b_proyecto_9:
+  stage: produccion
+  needs:
+    - qa_proyecto_4
+  script:
+    - echo "Proyecto 9 Sala B"
 
-project_11:
-  stage: desarrollo
-  needs: [grupo_mca_analitica]
-  script: ["echo proyecto 11"]
-
-project_12:
-  stage: desarrollo
-  needs: [grupo_mca_analitica]
-  script: ["echo proyecto 12"]
-
-project_13:
-  stage: desarrollo
-  needs: [grupo_mca_analitica]
-  script: ["echo proyecto 13"]
-
-project_14:
-  stage: desarrollo
-  needs: [grupo_mca_analitica]
-  script: ["echo proyecto 14"]
-
-project_15:
-  stage: desarrollo
-  needs: [grupo_mca_analitica]
-  script: ["echo proyecto 15"]
-
-project_16:
-  stage: desarrollo
-  needs: [grupo_mca_analitica]
-  script: ["echo proyecto 16"]
-
-project_17:
-  stage: desarrollo
-  needs: [grupo_mca_analitica]
-  script: ["echo proyecto 17"]
-
-project_18:
-  stage: desarrollo
-  needs: [grupo_mca_analitica]
-  script: ["echo proyecto 18"]
-
-project_19:
-  stage: desarrollo
-  needs: [grupo_mca_analitica]
-  script: ["echo proyecto 19"]
-
-project_20:
-  stage: desarrollo
-  needs: [grupo_mca_analitica]
-  script: ["echo proyecto 20"]
-
-project_21:
-  stage: desarrollo
-  needs: [grupo_aprobadores]
-  script: ["echo proyecto 21"]
-
-project_22:
-  stage: desarrollo
-  needs: [grupo_aprobadores]
-  script: ["echo proyecto 22"]
-
-project_23:
-  stage: desarrollo
-  needs: [grupo_aprobadores]
-  script: ["echo proyecto 23"]
-
-project_24:
-  stage: desarrollo
-  needs: [grupo_aprobadores]
-  script: ["echo proyecto 24"]
-
-project_25:
-  stage: desarrollo
-  needs: [grupo_aprobadores]
-  script: ["echo proyecto 25"]
-
-project_26:
-  stage: desarrollo
-  needs: [grupo_aprobadores]
-  script: ["echo proyecto 26"]
-
-project_27:
-  stage: desarrollo
-  needs: [grupo_aprobadores]
-  script: ["echo proyecto 27"]
-
-project_28:
-  stage: desarrollo
-  needs: [grupo_aprobadores]
-  script: ["echo proyecto 28"]
-
-project_29:
-  stage: desarrollo
-  needs: [grupo_aprobadores]
-  script: ["echo proyecto 29"]
-
-project_30:
-  stage: desarrollo
-  needs: [grupo_aprobadores]
-  script: ["echo proyecto 30"]
-
-project_31:
-  stage: desarrollo
-  needs: [grupo_ace12]
-  script: ["echo proyecto 31"]
-
-project_32:
-  stage: desarrollo
-  needs: [grupo_ace12]
-  script: ["echo proyecto 32"]
-
-project_33:
-  stage: desarrollo
-  needs: [grupo_ace12]
-  script: ["echo proyecto 33"]
-
-project_34:
-  stage: desarrollo
-  needs: [grupo_ace12]
-  script: ["echo proyecto 34"]
-
-project_35:
-  stage: desarrollo
-  needs: [grupo_ace12]
-  script: ["echo proyecto 35"]
-
-project_36:
-  stage: desarrollo
-  needs: [grupo_ace12]
-  script: ["echo proyecto 36"]
-
-project_37:
-  stage: desarrollo
-  needs: [grupo_ace12]
-  script: ["echo proyecto 37"]
-
-project_38:
-  stage: desarrollo
-  needs: [grupo_ace12]
-  script: ["echo proyecto 38"]
-
-project_39:
-  stage: desarrollo
-  needs: [grupo_ace12]
-  script: ["echo proyecto 39"]
-
-project_40:
-  stage: desarrollo
-  needs: [grupo_ace12]
-  script: ["echo proyecto 40"]
-
-project_41:
-  stage: desarrollo
-  needs: [grupo_ace13]
-  script: ["echo proyecto 41"]
-
-project_42:
-  stage: desarrollo
-  needs: [grupo_ace13]
-  script: ["echo proyecto 42"]
-
-project_43:
-  stage: desarrollo
-  needs: [grupo_ace13]
-  script: ["echo proyecto 43"]
-
-project_44:
-  stage: desarrollo
-  needs: [grupo_ace13]
-  script: ["echo proyecto 44"]
-
-project_45:
-  stage: desarrollo
-  needs: [grupo_ace13]
-  script: ["echo proyecto 45"]
-
-project_46:
-  stage: desarrollo
-  needs: [grupo_ace13]
-  script: ["echo proyecto 46"]
-
-project_47:
-  stage: desarrollo
-  needs: [grupo_ace13]
-  script: ["echo proyecto 47"]
-
-project_48:
-  stage: desarrollo
-  needs: [grupo_ace13]
-  script: ["echo proyecto 48"]
-
-project_49:
-  stage: desarrollo
-  needs: [grupo_ace13]
-  script: ["echo proyecto 49"]
-
-project_50:
-  stage: desarrollo
-  needs: [grupo_ace13]
-  script: ["echo proyecto 50"]
+prod_sala_b_proyecto_10:
+  stage: produccion
+  needs:
+    - qa_proyecto_5
+  script:
+    - echo "Proyecto 10 Sala B"
