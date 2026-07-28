@@ -1,9 +1,5 @@
 stages:
   - generate
-  - trigger
-
-
-
 
 generate-child:
   stage: generate
@@ -12,22 +8,132 @@ generate-child:
 
   script:
     - |
-      TOTAL=0
+      set -u
 
-      while true; do
-        RESPONSE=$(curl -s -k \
+      : "${ACCESS_TOKEN:?Falta variable ACCESS_TOKEN}"
+      : "${GROUP_ID_SEARCH:?Falta variable GROUP_ID_SEARCH}"
+      : "${CI_API_V4_URL:?Falta variable CI_API_V4_URL}"
+
+      OUT_FILE="projects_tree.txt"
+      : > "$OUT_FILE"
+
+      TOTAL_GROUPS=0
+      TOTAL_PROJECTS=0
+
+      api_get() {
+        curl -sS -k \
           --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
-          "$CI_API_V4_URL/groups/$GROUP_ID_SEARCH/projects?include_subgroups=true&per_page=100&page=$PAGE")
+          "$CI_API_V4_URL$1"
+      }
 
-        COUNT=$(echo "$RESPONSE" | jq length)
+      validate_json() {
+        echo "$1" | jq empty >/dev/null 2>&1
+      }
 
-        [ "$COUNT" -eq 0 ] && break
+      print_projects_from_group() {
+        GROUP_ID="$1"
+        INDENT="$2"
+        PAGE=1
 
-        TOTAL=$((TOTAL+COUNT))
+        while true; do
+          RESPONSE=$(api_get "/groups/$GROUP_ID/projects?include_subgroups=false&per_page=100&page=$PAGE")
 
-        echo "$RESPONSE" | jq -r '.[].name'
+          if ! validate_json "$RESPONSE"; then
+            echo "ERROR: respuesta no valida al consultar proyectos del grupo $GROUP_ID"
+            echo "$RESPONSE"
+            exit 1
+          fi
 
-        PAGE=$((PAGE+1))
-      done
+          COUNT=$(echo "$RESPONSE" | jq 'length')
 
-      echo "Total proyectos: $TOTAL"
+          if [ "$COUNT" -eq 0 ]; then
+            break
+          fi
+
+          echo "$RESPONSE" | jq -r '.[].name' | while IFS= read -r PROJECT_NAME; do
+            echo "${INDENT}  - ${PROJECT_NAME}" | tee -a "$OUT_FILE"
+          done
+
+          TOTAL_PROJECTS=$((TOTAL_PROJECTS + COUNT))
+          PAGE=$((PAGE + 1))
+        done
+      }
+
+      print_subgroups_recursive() {
+        GROUP_ID="$1"
+        INDENT="$2"
+        PAGE=1
+
+        while true; do
+          RESPONSE=$(api_get "/groups/$GROUP_ID/subgroups?per_page=100&page=$PAGE")
+
+          if ! validate_json "$RESPONSE"; then
+            echo "ERROR: respuesta no valida al consultar subgrupos del grupo $GROUP_ID"
+            echo "$RESPONSE"
+            exit 1
+          fi
+
+          COUNT=$(echo "$RESPONSE" | jq 'length')
+
+          if [ "$COUNT" -eq 0 ]; then
+            break
+          fi
+
+          TMP_SUBGROUPS="subgroups_${GROUP_ID}_${PAGE}.txt"
+          echo "$RESPONSE" | jq -r '.[] | "\(.id)|\(.full_path)"' > "$TMP_SUBGROUPS"
+
+          while IFS='|' read -r SUBGROUP_ID SUBGROUP_PATH; do
+            if [ -n "$SUBGROUP_ID" ]; then
+              print_group_tree "$SUBGROUP_ID" "${INDENT}  "
+            fi
+          done < "$TMP_SUBGROUPS"
+
+          PAGE=$((PAGE + 1))
+        done
+      }
+
+      print_group_tree() {
+        GROUP_ID="$1"
+        INDENT="$2"
+
+        GROUP_INFO=$(api_get "/groups/$GROUP_ID")
+
+        if ! validate_json "$GROUP_INFO"; then
+          echo "ERROR: respuesta no valida al consultar grupo $GROUP_ID"
+          echo "$GROUP_INFO"
+          exit 1
+        fi
+
+        GROUP_NAME=$(echo "$GROUP_INFO" | jq -r '.full_path // .name // empty')
+
+        if [ -z "$GROUP_NAME" ]; then
+          GROUP_NAME="Grupo-$GROUP_ID"
+        fi
+
+        echo "${INDENT}[GRUPO] ${GROUP_NAME}  ID=${GROUP_ID}" | tee -a "$OUT_FILE"
+
+        TOTAL_GROUPS=$((TOTAL_GROUPS + 1))
+
+        print_projects_from_group "$GROUP_ID" "$INDENT"
+        print_subgroups_recursive "$GROUP_ID" "$INDENT"
+      }
+
+      echo "Consultando grupo raiz: $GROUP_ID_SEARCH"
+      echo
+
+      print_group_tree "$GROUP_ID_SEARCH" ""
+
+      echo
+      echo "Resumen:"
+      echo "Total grupos encontrados: $TOTAL_GROUPS"
+      echo "Total proyectos encontrados: $TOTAL_PROJECTS"
+
+      echo
+      echo "Archivo generado: $OUT_FILE"
+      cat "$OUT_FILE"
+
+  artifacts:
+    when: always
+    paths:
+      - projects_tree.txt
+    expire_in: 1 week
