@@ -1,223 +1,40 @@
 stages:
-  - generate
-  - trigger
+  - test
 
-generate-child:
-  stage: generate
+test-api:
+  stage: test
+
   image:
     name: quay.ocp.banorte.com/base/helm:git
 
   script:
     - |
-      set -e
 
-      OUT_FILE="projects_tree.txt"
-      CHILD_FILE="child.yml"
+      echo "GROUP_ID_SEARCH=$GROUP_ID_SEARCH"
 
-      > "$OUT_FILE"
+      curl -s -k \
+        --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
+        "$CI_API_V4_URL/groups/$GROUP_ID_SEARCH" \
+        > group.json
 
-      cat > "$CHILD_FILE" <<EOF
-      stages:
-        - dev
-        - qa
-        - desarrollo
+      echo "===== GROUP ====="
+      cat group.json | head -c 1000
+      echo
 
-      sala_a:
-        stage: dev
-        script:
-          - echo "Sala A"
+      curl -s -k \
+        --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
+        "$CI_API_V4_URL/groups/$GROUP_ID_SEARCH/projects?include_subgroups=false&per_page=100&page=1" \
+        > projects.json
 
-      sala_b:
-        stage: dev
-        script:
-          - echo "Sala B"
+      echo "===== PROJECTS RAW ====="
+      cat projects.json | head -c 10000
+      echo
 
-      EOF
-
-      sanitize() {
-        echo "$1" \
-          | tr '[:upper:]' '[:lower:]' \
-          | sed 's#[ /.-]#_#g' \
-          | sed 's#[^a-z0-9_]##g'
-      }
-
-      api_get() {
-        curl -s -k \
-          --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
-          "$CI_API_V4_URL$1"
-      }
-
-      validate_json() {
-        FILE="$1"
-
-        if ! jq empty "$FILE" >/dev/null 2>&1
-        then
-          echo "ERROR JSON INVALIDO"
-          cat "$FILE" | head -c 5000
-          return 1
-        fi
-      }
-
-      create_group_job() {
-
-        GROUP_NAME="$1"
-        PARENT_JOB="$2"
-        GROUP_ID="$3"
-
-        SAFE_GROUP=$(sanitize "$GROUP_NAME")
-
-        JOB_NAME="group_${SAFE_GROUP}_${GROUP_ID}"
-
-        cat >> "$CHILD_FILE" <<EOF
-
-      ${JOB_NAME}:
-        stage: qa
-        needs:
-          - ${PARENT_JOB}
-        script:
-          - echo "GRUPO ${GROUP_NAME}"
-
-      EOF
-
-        echo "$JOB_NAME"
-      }
-
-      create_project_job() {
-
-        PROJECT_NAME="$1"
-        PARENT_JOB="$2"
-
-        SAFE_PROJECT=$(sanitize "$PROJECT_NAME")
-
-        cat >> "$CHILD_FILE" <<EOF
-
-      project_${SAFE_PROJECT}:
-        stage: desarrollo
-        needs:
-          - ${PARENT_JOB}
-        script:
-          - echo "PROYECTO ${PROJECT_NAME}"
-
-      EOF
-      }
-
-      print_projects_from_group() {
-
-        GROUP_ID="$1"
-        PARENT_JOB="$2"
-        INDENT="$3"
-
-        PAGE=1
-
-        while true
-        do
-
-          api_get "/groups/$GROUP_ID/projects?include_subgroups=false&per_page=100&page=$PAGE" > projects.json
-
-          validate_json projects.json
-
-          COUNT=$(jq length projects.json)
-
-          [ "$COUNT" -eq 0 ] && break
-
-          jq -c '.[]' projects.json > projects.tmp
-
-          while read PROJECT
-          do
-
-            PROJECT_NAME=$(echo "$PROJECT" | jq -r '.name')
-
-            echo "${INDENT}- ${PROJECT_NAME}" | tee -a "$OUT_FILE"
-
-            create_project_job "$PROJECT_NAME" "$PARENT_JOB"
-
-          done < projects.tmp
-
-          PAGE=$((PAGE+1))
-
-        done
-      }
-
-      print_group_tree() {
-
-        GROUP_ID="$1"
-        PARENT_JOB="$2"
-        INDENT="$3"
-
-        api_get "/groups/$GROUP_ID" > group.json
-
-        validate_json group.json
-
-        GROUP_NAME=$(jq -r '.name' group.json)
-        FULL_PATH=$(jq -r '.full_path' group.json)
-
-        echo "${INDENT}[GRUPO] ${FULL_PATH}" | tee -a "$OUT_FILE"
-
-        GROUP_JOB=$(create_group_job "$GROUP_NAME" "$PARENT_JOB" "$GROUP_ID")
-
-        print_projects_from_group \
-          "$GROUP_ID" \
-          "$GROUP_JOB" \
-          "${INDENT}  "
-
-        PAGE=1
-
-        while true
-        do
-
-          api_get "/groups/$GROUP_ID/subgroups?per_page=100&page=$PAGE" > subgroups.json
-
-          validate_json subgroups.json
-
-          COUNT=$(jq length subgroups.json)
-
-          [ "$COUNT" -eq 0 ] && break
-
-          jq -c '.[]' subgroups.json > subgroups.tmp
-
-          while read SUBGROUP
-          do
-
-            SUBGROUP_ID=$(echo "$SUBGROUP" | jq -r '.id')
-
-            print_group_tree \
-              "$SUBGROUP_ID" \
-              "$GROUP_JOB" \
-              "${INDENT}  "
-
-          done < subgroups.tmp
-
-          PAGE=$((PAGE+1))
-
-        done
-      }
-
-      echo "Consultando grupo raíz $GROUP_ID_SEARCH"
-
-      print_group_tree \
-        "$GROUP_ID_SEARCH" \
-        "sala_a" \
-        ""
-
-      echo "========== TREE =========="
-      cat "$OUT_FILE"
-
-      echo "========== CHILD =========="
-      cat "$CHILD_FILE"
+      echo "===== VALIDANDO ====="
+      jq '.' projects.json
 
   artifacts:
     when: always
     paths:
-      - child.yml
-      - projects_tree.txt
       - group.json
       - projects.json
-      - subgroups.json
-
-trigger-child:
-  stage: trigger
-  trigger:
-    include:
-      - artifact: child.yml
-        job: generate-child
-    strategy: depend
