@@ -9,7 +9,7 @@ variables:
 generate-child:
   stage: generate
   image:
-    name: quay.ocp.banorte.com/base/python:3.11
+    name: quay.ocp.banorte.com/base/python-3-14
 
   cache:
     key: "config-cicd-${CI_PROJECT_ID}-${CI_COMMIT_REF_SLUG}"
