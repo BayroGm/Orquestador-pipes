@@ -2,9 +2,6 @@ stages:
   - generate
   - trigger
 
-
-
-
 generate-child:
   stage: generate
   image:
@@ -12,23 +9,45 @@ generate-child:
 
   script:
     - |
-      TOTAL=0
+      echo "Obteniendo un solo proyecto..."
 
-      while true; do
+      RESPONSE=$(curl -s -k \
+        --header "PRIVATE-TOKEN:${ACCESS_TOKEN}" \
+        "${CI_API_V4_URL}/groups/${GROUP_ID_SEARCH}/projects?include_subgroups=true&per_page=1&page=1")
 
-        RESPONSE=$(curl -s -k \
-          --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
-          "$CI_API_V4_URL/groups/$GROUP_ID_SEARCH/projects?include_subgroups=true&per_page=100&page=$PAGE")
+      PROJECT_ID=$(echo "$RESPONSE" | jq -r '.[0].id')
+      PROJECT_NAME=$(echo "$RESPONSE" | jq -r '.[0].name')
+      PROJECT_PATH=$(echo "$RESPONSE" | jq -r '.[0].path_with_namespace')
 
-        COUNT=$(echo "$RESPONSE" | jq length)
+      echo "===================================="
+      echo "Proyecto seleccionado"
+      echo "ID: ${PROJECT_ID}"
+      echo "Nombre: ${PROJECT_NAME}"
+      echo "Path: ${PROJECT_PATH}"
+      echo "===================================="
 
-        [ "$COUNT" -eq 0 ] && break
+      cat <<EOF > child-pipeline.yml
+      stages:
+        - test
 
-        TOTAL=$((TOTAL+COUNT))
+      test-project:
+        stage: test
+        script:
+          - echo "Procesando proyecto ${PROJECT_NAME}"
+          - echo "ID ${PROJECT_ID}"
+          - echo "PATH ${PROJECT_PATH}"
+      EOF
 
-        echo "$RESPONSE" | jq -r '.[].name'
+      cat child-pipeline.yml
 
-        PAGE=$((PAGE+1))
-      done
+  artifacts:
+    paths:
+      - child-pipeline.yml
 
-      echo "Total proyectos: $TOTAL"
+trigger-child:
+  stage: trigger
+  trigger:
+    include:
+      - artifact: child-pipeline.yml
+        job: generate-child
+    strategy: depend
