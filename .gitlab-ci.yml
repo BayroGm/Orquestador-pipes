@@ -1,5 +1,6 @@
 stages:
-  - sync
+  - sync_config
+  - build_datos_ejecucion
 
 variables:
   GROUP_ID_SEARCH: "480"
@@ -9,14 +10,16 @@ variables:
   DATA_PROJECT_ID: "7126"
   DATA_PROJECT_BRANCH: "main"
 
+  DATOS_EJECUCION_DIR: "datos_ejecucion"
+  DATOS_EJECUCION_FILE: "datos_ejecucion.json"
+
   GIT_USER_NAME: "GitLab CI Bot"
   GIT_USER_EMAIL: "gitlab-ci@banorte.com"
 
   GIT_SSL_NO_VERIFY: "true"
 
 sync-config-cicd-to-datos-orquestador:
-  stage: sync
-
+  stage: sync_config
   image:
     name: quay.ocp.banorte.com/base/helm:git
 
@@ -24,3 +27,16 @@ sync-config-cicd-to-datos-orquestador:
     - python3 --version
     - git --version
     - python3 scripts/find_leaf_projects.py
+
+build-datos-ejecucion:
+  stage: build_datos_ejecucion
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
+
+  needs:
+    - job: sync-config-cicd-to-datos-orquestador
+
+  script:
+    - python3 --version
+    - git --version
+    - python3 scripts/build_datos_ejecucion.py
