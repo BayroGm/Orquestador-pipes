@@ -1,20 +1,23 @@
 stages:
-  - update
+  - export
 
 variables:
   GROUP_ID_SEARCH: "480"
   GROUP_VARIABLE_NAME: "CONFIG_CICD"
   CONFIG_CICD_DIR: "config-cicds"
 
-update-config-cicd:
-  stage: update
+export-config-cicd:
+  stage: export
+
   image:
     name: quay.ocp.banorte.com/base/helm:git
 
-  before_script:
-    - pwd
-    - ls -la
-    - git rev-parse --show-toplevel || true
-
   script:
+    - python3 --version
     - python3 scripts/find_leaf_projects.py
+
+  artifacts:
+    name: config-cicds
+    paths:
+      - config-cicds/
+    expire_in: 30 days

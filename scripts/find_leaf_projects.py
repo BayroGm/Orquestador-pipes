@@ -5,11 +5,11 @@ import os
 import re
 import ssl
 import sys
-import subprocess
 import urllib.parse
 import urllib.request
 import urllib.error
 from collections import deque
+
 
 ACCESS_TOKEN = os.getenv("ACCESS_TOKEN", "").strip()
 CI_API_V4_URL = os.getenv("CI_API_V4_URL", "").rstrip("/")
@@ -30,7 +30,23 @@ def log(msg):
     print(msg)
 
 
+def fail(msg):
+    print(f"ERROR: {msg}")
+    sys.exit(1)
+
+
+if not ACCESS_TOKEN:
+    fail("ACCESS_TOKEN no definido")
+
+if not CI_API_V4_URL:
+    fail("CI_API_V4_URL no definido")
+
+if not GROUP_ID_SEARCH:
+    fail("GROUP_ID_SEARCH no definido")
+
+
 def encode_gitlab_id(value):
+
     value = str(value)
 
     if value.isdigit():
@@ -40,6 +56,7 @@ def encode_gitlab_id(value):
 
 
 def gitlab_get(path, allow_404=False):
+
     url = f"{CI_API_V4_URL}/{path}"
 
     request = urllib.request.Request(
@@ -50,6 +67,7 @@ def gitlab_get(path, allow_404=False):
     )
 
     try:
+
         with urllib.request.urlopen(
             request,
             context=ssl._create_unverified_context()
@@ -68,6 +86,7 @@ def gitlab_get(path, allow_404=False):
 
 
 def get_group(group_id):
+
     return gitlab_get(
         f"groups/{encode_gitlab_id(group_id)}"
     )
@@ -76,22 +95,23 @@ def get_group(group_id):
 def get_subgroups(group_id):
 
     page = 1
-    result = []
+
+    all_items = []
 
     while True:
 
         data = gitlab_get(
-            f"groups/{group_id}/subgroups"
-            f"?per_page=100&page={page}"
+            f"groups/{group_id}/subgroups?per_page=100&page={page}"
         )
 
         if not data:
             break
 
-        result.extend(data)
+        all_items.extend(data)
+
         page += 1
 
-    return result
+    return all_items
 
 
 def get_group_variable(group_id):
@@ -102,14 +122,12 @@ def get_group_variable(group_id):
     )
 
 
-def folder_name(name):
-
-    name = name.lower()
+def sanitize_folder_name(name):
 
     return re.sub(
-        r"[^a-z0-9._-]+",
+        r"[^a-zA-Z0-9._-]+",
         "-",
-        name
+        name.strip().lower()
     )
 
 
@@ -136,12 +154,21 @@ def find_leaf_groups(root_group):
 
         if subgroups:
 
+            log(
+                f"[GRUPO] {group['full_path']} "
+                f"-> {len(subgroups)} subgrupos"
+            )
+
             for subgroup in subgroups:
                 queue.append(subgroup)
 
         else:
 
             leaf_groups.append(group)
+
+            log(
+                f"[HOJA] {group['full_path']}"
+            )
 
     return leaf_groups
 
@@ -157,63 +184,47 @@ def save_config(group):
     if not variable:
 
         log(
-            f"CONFIG_CICD no existe en {group_path}"
+            f"[SIN CONFIG_CICD] {group_path}"
         )
 
         return False
 
-    value = variable.get("value", "")
+    value = variable.get("value")
+
+    if not value:
+
+        log(
+            f"[CONFIG_CICD VACIO] {group_path}"
+        )
+
+        return False
 
     try:
+
         parsed = json.loads(value)
 
     except Exception:
 
         log(
-            f"CONFIG_CICD inválido en {group_path}"
+            f"[JSON INVALIDO] {group_path}"
         )
 
         return False
 
-    target_dir = os.path.join(
+    folder = os.path.join(
         CONFIG_CICD_DIR,
-        folder_name(group_name)
+        sanitize_folder_name(group_name)
     )
 
     os.makedirs(
-        target_dir,
+        folder,
         exist_ok=True
     )
 
     target_file = os.path.join(
-        target_dir,
+        folder,
         "CONFIG_CICD.json"
     )
-
-    new_content = json.dumps(
-        parsed,
-        indent=2,
-        ensure_ascii=False,
-        sort_keys=True
-    )
-
-    if os.path.exists(target_file):
-
-        with open(
-            target_file,
-            "r",
-            encoding="utf-8"
-        ) as f:
-
-            current = f.read()
-
-        if current.strip() == new_content.strip():
-
-            log(
-                f"Sin cambios: {group_name}"
-            )
-
-            return False
 
     with open(
         target_file,
@@ -221,143 +232,58 @@ def save_config(group):
         encoding="utf-8"
     ) as f:
 
-        f.write(new_content)
+        json.dump(
+            parsed,
+            f,
+            indent=2,
+            ensure_ascii=False,
+            sort_keys=True
+        )
 
     log(
-        f"Actualizado: {target_file}"
+        f"[EXPORTADO] {target_file}"
     )
 
     return True
 
 
-def is_git_repo():
-
-    result = subprocess.run(
-        [
-            "git",
-            "rev-parse",
-            "--git-dir"
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE
-    )
-
-    return result.returncode == 0
-
-
-def commit_changes():
-
-    if not os.path.isdir(CONFIG_CICD_DIR):
-        return
-
-    if not is_git_repo():
-
-        log(
-            "No es repositorio git. Se omite commit."
-        )
-
-        return
-
-    subprocess.run(
-        [
-            "git",
-            "config",
-            "--local",
-            "user.name",
-            "GitLab CI Bot"
-        ],
-        check=True
-    )
-
-    subprocess.run(
-        [
-            "git",
-            "config",
-            "--local",
-            "user.email",
-            "gitlab-ci@banorte.com"
-        ],
-        check=True
-    )
-
-    subprocess.run(
-        [
-            "git",
-            "add",
-            CONFIG_CICD_DIR
-        ],
-        check=True
-    )
-
-    status = subprocess.run(
-        [
-            "git",
-            "status",
-            "--porcelain"
-        ],
-        stdout=subprocess.PIPE,
-        text=True
-    )
-
-    if not status.stdout.strip():
-
-        log("Sin cambios para commit")
-        return
-
-    subprocess.run(
-        [
-            "git",
-            "commit",
-            "-m",
-            "Actualiza CONFIG_CICD [skip ci]"
-        ],
-        check=True
-    )
-
-    branch = os.getenv(
-        "CI_COMMIT_REF_NAME",
-        "main"
-    )
-
-    subprocess.run(
-        [
-            "git",
-            "push",
-            "origin",
-            f"HEAD:{branch}"
-        ],
-        check=True
-    )
-
-    log("Commit realizado")
-
-
 def main():
+
+    print("===================================")
+    print("Exportando CONFIG_CICD")
+    print("===================================")
 
     root_group = get_group(
         GROUP_ID_SEARCH
+    )
+
+    print(
+        f"Grupo raíz: {root_group['full_path']}"
     )
 
     leaf_groups = find_leaf_groups(
         root_group
     )
 
-    changed = 0
+    print("")
+    print(
+        f"Grupos hoja encontrados: {len(leaf_groups)}"
+    )
+
+    exported = 0
 
     for group in leaf_groups:
 
         if save_config(group):
-            changed += 1
+            exported += 1
 
-    log(
-        f"Grupos hoja encontrados: {len(leaf_groups)}"
-    )
-
-    log(
-        f"Archivos modificados: {changed}"
-    )
-
-    commit_changes()
+    print("")
+    print("===================================")
+    print("RESUMEN")
+    print("===================================")
+    print(f"Grupos hoja: {len(leaf_groups)}")
+    print(f"CONFIG_CICD exportados: {exported}")
+    print(f"Directorio generado: {CONFIG_CICD_DIR}")
 
 
 if __name__ == "__main__":
