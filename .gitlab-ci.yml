@@ -1,3 +1,7 @@
+stages:
+  - generate
+  - trigger
+
 generate-child:
   stage: generate
   image:
@@ -5,164 +9,231 @@ generate-child:
 
   script:
     - |
+      set -e
 
-      TOTAL=200
-      TAM_LOTE=100
+      : "${ACCESS_TOKEN:?Falta variable ACCESS_TOKEN}"
+      : "${GROUP_ID_SEARCH:?Falta variable GROUP_ID_SEARCH}"
+      : "${CI_API_V4_URL:?Falta variable CI_API_V4_URL}"
 
-      cat > child.yml <<EOF
-      default:
-        image:
-          name: quay.ocp.banorte.com/base/helm:git
+      CHILD_FILE="child.yml"
+      TREE_FILE="projects_tree.txt"
+      PROJECTS_TSV="projects.tsv"
 
-      stages:
-      EOF
+      > "$CHILD_FILE"
+      > "$TREE_FILE"
+      > "$PROJECTS_TSV"
 
-      #################################
-      # STAGES DEV
-      #################################
+      echo "Consultando grupo raíz: $GROUP_ID_SEARCH"
 
-      for INICIO in 1 101
-      do
-        FIN=$((INICIO+99))
+      curl -s -k \
+        --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
+        "$CI_API_V4_URL/groups/$GROUP_ID_SEARCH" \
+        > group_root.json
 
-        echo "  - dev_grupo_${INICIO}_${FIN}" >> child.yml
-      done
+      if ! jq empty group_root.json >/dev/null 2>&1; then
+        echo "ERROR: no se pudo consultar el grupo raíz"
+        head -c 3000 group_root.json
+        exit 1
+      fi
 
-      #################################
-      # STAGES QA
-      #################################
+      ROOT_FULL_PATH=$(jq -r '.full_path' group_root.json)
+      ROOT_NAME=$(jq -r '.name' group_root.json)
 
-      for INICIO in 1 101
-      do
-        FIN=$((INICIO+99))
+      echo "Grupo raíz encontrado: $ROOT_FULL_PATH"
 
-        echo "  - qa_grupo_${INICIO}_${FIN}" >> child.yml
-      done
+      cat > "$CHILD_FILE" <<EOF
+stages:
+  - dev
+  - qa
+  - desarrollo
+EOF
 
-      #################################
-      # STAGES SALA A
-      #################################
+      sanitize() {
+        echo "$1" \
+          | tr '[:upper:]' '[:lower:]' \
+          | sed 's#[ /.-]#_#g' \
+          | sed 's#[^a-z0-9_]##g' \
+          | sed 's#_#__#g' \
+          | cut -c1-50
+      }
 
-      for INICIO in 1 101
-      do
-        FIN=$((INICIO+99))
+      key_of() {
+        printf "%s" "$1" | cksum | awk '{print $1}'
+      }
 
-        echo "  - prod_sala_a_${INICIO}_${FIN}" >> child.yml
-      done
+      escape_msg() {
+        printf "%s" "$1" | sed 's/"/\\"/g'
+      }
 
-      #################################
-      # STAGES SALA B
-      #################################
+      add_job() {
+        JOB_NAME="$1"
+        STAGE_NAME="$2"
+        PARENT_JOB="$3"
+        MESSAGE="$4"
 
-      for INICIO in 1 101
-      do
-        FIN=$((INICIO+99))
+        SAFE_MESSAGE=$(escape_msg "$MESSAGE")
 
-        echo "  - prod_sala_b_${INICIO}_${FIN}" >> child.yml
-      done
+        if [ -n "$PARENT_JOB" ]; then
+          cat >> "$CHILD_FILE" <<EOF
 
-      ###########################################################
-      # DEV
-      ###########################################################
-
-      for i in $(seq 1 200)
-      do
-
-        if [ "$i" -le 100 ]
-        then
-          STAGE=dev_grupo_001_100
+$JOB_NAME:
+  stage: $STAGE_NAME
+  needs:
+    - $PARENT_JOB
+  script:
+    - echo "$SAFE_MESSAGE"
+EOF
         else
-          STAGE=dev_grupo_101_200
+          cat >> "$CHILD_FILE" <<EOF
+
+$JOB_NAME:
+  stage: $STAGE_NAME
+  script:
+    - echo "$SAFE_MESSAGE"
+EOF
+        fi
+      }
+
+      echo "Descargando proyectos del grupo y subgrupos..."
+
+      PAGE=1
+      TOTAL_PROJECTS=0
+
+      while true
+      do
+        echo "Consultando página $PAGE"
+
+        curl -s -k \
+          --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
+          "$CI_API_V4_URL/groups/$GROUP_ID_SEARCH/projects?include_subgroups=true&per_page=100&page=$PAGE" \
+          > "projects_page_${PAGE}.json"
+
+        if ! jq empty "projects_page_${PAGE}.json" >/dev/null 2>&1; then
+          echo "ERROR: respuesta inválida consultando proyectos página $PAGE"
+          head -c 5000 "projects_page_${PAGE}.json"
+          exit 1
         fi
 
-        cat >> child.yml <<EOF
+        COUNT=$(jq length "projects_page_${PAGE}.json")
 
-      dev_proyecto_${i}:
-        stage: ${STAGE}
-        script:
-          - echo "DEV proyecto ${i}"
-
-      EOF
-
-      done
-
-      ###########################################################
-      # QA
-      ###########################################################
-
-      for i in $(seq 1 200)
-      do
-
-        if [ "$i" -le 100 ]
-        then
-          STAGE=qa_grupo_001_100
-        else
-          STAGE=qa_grupo_101_200
+        if [ "$COUNT" -eq 0 ]; then
+          break
         fi
 
-        cat >> child.yml <<EOF
+        jq -r '.[] | [.id, .name, .namespace.full_path] | @tsv' "projects_page_${PAGE}.json" >> "$PROJECTS_TSV"
 
-      qa_proyecto_${i}:
-        stage: ${STAGE}
-        script:
-          - echo "QA proyecto ${i}"
-
-      EOF
-
+        TOTAL_PROJECTS=$((TOTAL_PROJECTS + COUNT))
+        PAGE=$((PAGE + 1))
       done
 
-      ###########################################################
-      # SALA A
-      ###########################################################
+      echo "Total proyectos encontrados: $TOTAL_PROJECTS"
 
-      for i in $(seq 1 200)
+      if [ "$TOTAL_PROJECTS" -eq 0 ]; then
+        echo "No se encontraron proyectos."
+        exit 1
+      fi
+
+      echo
+      echo "Generando child.yml..."
+
+      for ENV_NAME in dev qa desarrollo
       do
+        for SALA_NAME in sala_a sala_b
+        do
+          ROOT_JOB="${ENV_NAME}_${SALA_NAME}"
+          GROUP_MAP="groups_${ENV_NAME}_${SALA_NAME}.map"
 
-        if [ "$i" -le 100 ]
-        then
-          STAGE=prod_sala_a_001_100
-        else
-          STAGE=prod_sala_a_101_200
-        fi
+          > "$GROUP_MAP"
 
-        cat >> child.yml <<EOF
+          add_job "$ROOT_JOB" "$ENV_NAME" "" "INICIO $ENV_NAME $SALA_NAME"
 
-      sala_a_proyecto_${i}:
-        stage: ${STAGE}
-        script:
-          - echo "Sala A proyecto ${i}"
+          echo "" >> "$TREE_FILE"
+          echo "[$ENV_NAME][$SALA_NAME]" >> "$TREE_FILE"
 
-      EOF
+          ensure_group_chain() {
+            NS_PATH="$1"
+            CURRENT_PARENT="$2"
+            STAGE_FOR_CHAIN="$3"
+            MAP_FILE="$4"
 
+            ACCUM_PATH=""
+
+            OLD_IFS="$IFS"
+            IFS="/"
+            set -- $NS_PATH
+            IFS="$OLD_IFS"
+
+            for PART in "$@"
+            do
+              if [ -z "$ACCUM_PATH" ]; then
+                ACCUM_PATH="$PART"
+              else
+                ACCUM_PATH="$ACCUM_PATH/$PART"
+              fi
+
+              EXISTING_JOB=$(grep -F "${ACCUM_PATH}|" "$MAP_FILE" 2>/dev/null | head -1 | cut -d'|' -f2)
+
+              if [ -n "$EXISTING_JOB" ]; then
+                CURRENT_PARENT="$EXISTING_JOB"
+              else
+                SAFE_GROUP=$(sanitize "$PART")
+                GROUP_HASH=$(key_of "$ACCUM_PATH")
+                GROUP_JOB="grp_${ENV_NAME}_${SALA_NAME}_${GROUP_HASH}_${SAFE_GROUP}"
+
+                add_job "$GROUP_JOB" "$STAGE_FOR_CHAIN" "$CURRENT_PARENT" "GRUPO $ACCUM_PATH"
+
+                echo "${ACCUM_PATH}|${GROUP_JOB}" >> "$MAP_FILE"
+                echo "  [GRUPO] $ACCUM_PATH" >> "$TREE_FILE"
+
+                CURRENT_PARENT="$GROUP_JOB"
+              fi
+            done
+
+            echo "$CURRENT_PARENT"
+          }
+
+          while IFS="$(printf '\t')" read -r PROJECT_ID PROJECT_NAME NAMESPACE_PATH
+          do
+            if [ -z "$PROJECT_ID" ]; then
+              continue
+            fi
+
+            PARENT_GROUP_JOB=$(ensure_group_chain "$NAMESPACE_PATH" "$ROOT_JOB" "$ENV_NAME" "$GROUP_MAP")
+
+            SAFE_PROJECT=$(sanitize "$PROJECT_NAME")
+            PROJECT_JOB="prj_${ENV_NAME}_${SALA_NAME}_${PROJECT_ID}_${SAFE_PROJECT}"
+
+            add_job "$PROJECT_JOB" "$ENV_NAME" "$PARENT_GROUP_JOB" "PROYECTO $PROJECT_NAME"
+
+            echo "    - $PROJECT_NAME" >> "$TREE_FILE"
+
+          done < "$PROJECTS_TSV"
+
+        done
       done
 
-      ###########################################################
-      # SALA B
-      ###########################################################
+      echo
+      echo "========== TREE =========="
+      cat "$TREE_FILE"
 
-      for i in $(seq 1 200)
-      do
-
-        if [ "$i" -le 100 ]
-        then
-          STAGE=prod_sala_b_001_100
-        else
-          STAGE=prod_sala_b_101_200
-        fi
-
-        cat >> child.yml <<EOF
-
-      sala_b_proyecto_${i}:
-        stage: ${STAGE}
-        script:
-          - echo "Sala B proyecto ${i}"
-
-      EOF
-
-      done
-
-      cat child.yml
+      echo
+      echo "========== CHILD YML =========="
+      cat "$CHILD_FILE"
 
   artifacts:
+    when: always
     paths:
       - child.yml
+      - projects_tree.txt
+      - projects.tsv
+      - group_root.json
+      - projects_page_*.json
+    expire_in: 1 week
+
+trigger-child:
+  stage: trigger
+  trigger:
+    include:
+      - artifact: child.yml
+        job: generate-child
+    strategy: depend
