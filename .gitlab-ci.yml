@@ -2,10 +2,20 @@ stages:
   - generate
   - trigger
 
+variables:
+  CHILD_JOB_IMAGE: "quay.ocp.banorte.com/base/helm:git"
+  CONFIG_CICD_DIR: "config_cicd"
+
 generate-child:
   stage: generate
   image:
-    name: quay.ocp.banorte.com/base/python-3-14
+    name: quay.ocp.banorte.com/base/python:3.11
+
+  cache:
+    key: "config-cicd-${CI_PROJECT_ID}-${CI_COMMIT_REF_SLUG}"
+    paths:
+      - config_cicd/
+    policy: pull-push
 
   script:
     - python3 scripts/find_leaf_projects.py
@@ -15,6 +25,7 @@ generate-child:
       - child-pipeline.yml
       - leaf_projects.txt
       - leaf_projects.json
+      - config_cicd/
     expire_in: 1 hour
 
 trigger-child:
