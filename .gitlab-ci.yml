@@ -19,19 +19,15 @@ generate-child:
       PROJECT_NAME=$(echo "$RESPONSE" | jq -r '.[0].name')
       PROJECT_PATH=$(echo "$RESPONSE" | jq -r '.[0].path_with_namespace')
 
-      echo "===================================="
-      echo "Proyecto seleccionado"
-      echo "ID: ${PROJECT_ID}"
-      echo "Nombre: ${PROJECT_NAME}"
-      echo "Path: ${PROJECT_PATH}"
-      echo "===================================="
-
-      cat <<EOF > child-pipeline.yml
+      cat > child-pipeline.yml <<EOF
       stages:
         - test
 
       test-project:
         stage: test
+        image:
+          name: quay.ocp.banorte.com/base/helm:git
+
         script:
           - echo "Procesando proyecto ${PROJECT_NAME}"
           - echo "ID ${PROJECT_ID}"
@@ -46,8 +42,10 @@ generate-child:
 
 trigger-child:
   stage: trigger
+
   trigger:
     include:
       - artifact: child-pipeline.yml
         job: generate-child
+
     strategy: depend
