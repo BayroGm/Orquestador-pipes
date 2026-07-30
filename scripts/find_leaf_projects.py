@@ -354,56 +354,33 @@ def write_child_pipeline_print_only(projects):
         file.write("PROJECTS\n")
 
 
-def write_child_pipeline_job_per_project(projects):
-    """
-    Si despues quieres un job por proyecto, puedes cambiar en main:
-      write_child_pipeline_print_only(projects)
-    por:
-      write_child_pipeline_job_per_project(projects)
-
-    Por ahora lo dejo listo, pero no se usa por defecto.
-    """
+def write_child_pipeline_print_only(projects):
     with open(OUTPUT_CHILD_PIPELINE, "w", encoding="utf-8") as file:
+
         file.write("stages:\n")
-        file.write("  - process\n")
-        file.write("\n")
+        file.write("  - test\n\n")
+
+        file.write("print-leaf-projects:\n")
+        file.write("  stage: test\n")
+        file.write("  image:\n")
+        file.write(f"    name: {CHILD_JOB_IMAGE}\n")
+        file.write("  script:\n")
 
         if not projects:
-            file.write("no-projects-found:\n")
-            file.write("  stage: process\n")
-            file.write("  image:\n")
-            file.write(f"    name: {CHILD_JOB_IMAGE}\n")
-            file.write("  script:\n")
-            file.write("    - echo \"No se encontraron proyectos en grupos hoja.\"\n")
+            file.write("    - echo 'No se encontraron proyectos'\n")
             return
 
-        used_job_names = set()
-
         for project in projects:
-            base_name = sanitize_job_name(project["project_name"])
-            job_name = f"process-{project['project_id']}-{base_name}"
+            line = (
+                f"{project['project_id']} | "
+                f"{project['project_name']} | "
+                f"{project['project_path']} | "
+                f"leaf_group={project['leaf_group_path']}"
+            )
 
-            if job_name in used_job_names:
-                job_name = f"{job_name}-{len(used_job_names)}"
+            line = line.replace("'", "'\"'\"'")
 
-            used_job_names.add(job_name)
-
-            file.write(f"{job_name}:\n")
-            file.write("  stage: process\n")
-            file.write("  image:\n")
-            file.write(f"    name: {CHILD_JOB_IMAGE}\n")
-            file.write("  variables:\n")
-            file.write(f"    PROJECT_ID: \"{project['project_id']}\"\n")
-            file.write(f"    PROJECT_NAME: \"{project['project_name']}\"\n")
-            file.write(f"    PROJECT_PATH: \"{project['project_path']}\"\n")
-            file.write(f"    LEAF_GROUP_PATH: \"{project['leaf_group_path']}\"\n")
-            file.write("  script:\n")
-            file.write("    - echo \"Procesando proyecto ${PROJECT_NAME}\"\n")
-            file.write("    - echo \"ID ${PROJECT_ID}\"\n")
-            file.write("    - echo \"PATH ${PROJECT_PATH}\"\n")
-            file.write("    - echo \"GRUPO HOJA ${LEAF_GROUP_PATH}\"\n")
-            file.write("\n")
-
+            file.write(f"    - echo '{line}'\n")
 
 def main():
     validate_env()
