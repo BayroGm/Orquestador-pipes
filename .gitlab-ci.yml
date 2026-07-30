@@ -5,7 +5,7 @@ stages:
 generate-child:
   stage: generate
   image:
-    name: quay.ocp.banorte.com/base/python:3.11
+    name: quay.ocp.banorte.com/base/python-3-14
 
   script:
     - python3 scripts/find_leaf_projects.py
