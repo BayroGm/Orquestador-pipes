@@ -1,23 +1,26 @@
 stages:
-  - export
+  - sync
 
 variables:
   GROUP_ID_SEARCH: "480"
   GROUP_VARIABLE_NAME: "CONFIG_CICD"
   CONFIG_CICD_DIR: "config-cicds"
 
-export-config-cicd:
-  stage: export
+  DATA_PROJECT_ID: "7126"
+  DATA_PROJECT_BRANCH: "main"
+
+  GIT_USER_NAME: "GitLab CI Bot"
+  GIT_USER_EMAIL: "gitlab-ci@banorte.com"
+
+  GIT_SSL_NO_VERIFY: "true"
+
+sync-config-cicd-to-datos-orquestador:
+  stage: sync
 
   image:
     name: quay.ocp.banorte.com/base/helm:git
 
   script:
     - python3 --version
+    - git --version
     - python3 scripts/find_leaf_projects.py
-
-  artifacts:
-    name: config-cicds
-    paths:
-      - config-cicds/
-    expire_in: 30 days
