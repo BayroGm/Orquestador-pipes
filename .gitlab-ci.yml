@@ -9,43 +9,173 @@ generate-child:
 
   script:
     - |
-      echo "Obteniendo un solo proyecto..."
+      set -euo pipefail
 
-      RESPONSE=$(curl -s -k \
-        --header "PRIVATE-TOKEN:${ACCESS_TOKEN}" \
-        "${CI_API_V4_URL}/groups/${GROUP_ID_SEARCH}/projects?include_subgroups=true&per_page=1&page=1")
+      echo "Buscando proyectos solo en grupos de ultimo nivel..."
+      echo "GROUP_ID_SEARCH=${GROUP_ID_SEARCH}"
 
-      PROJECT_ID=$(echo "$RESPONSE" | jq -r '.[0].id')
-      PROJECT_NAME=$(echo "$RESPONSE" | jq -r '.[0].name')
-      PROJECT_PATH=$(echo "$RESPONSE" | jq -r '.[0].path_with_namespace')
+      rm -f queue_groups.txt leaf_projects.txt child-pipeline.yml
 
-      cat > child-pipeline.yml <<EOF
+      echo "${GROUP_ID_SEARCH}	ROOT" > queue_groups.txt
+
+      touch leaf_projects.txt
+
+      get_all_pages() {
+        local endpoint="$1"
+        local page=1
+        local response
+        local count
+        local separator
+
+        while true; do
+          if echo "$endpoint" | grep -q "?"; then
+            separator="&"
+          else
+            separator="?"
+          fi
+
+          response=$(curl -sS -k \
+            --header "PRIVATE-TOKEN:${ACCESS_TOKEN}" \
+            "${CI_API_V4_URL}/${endpoint}${separator}per_page=100&page=${page}")
+
+          if ! echo "$response" | jq -e 'type == "array"' > /dev/null; then
+            echo "ERROR: La respuesta de GitLab no es un arreglo JSON"
+            echo "$response"
+            exit 1
+          fi
+
+          count=$(echo "$response" | jq 'length')
+
+          if [ "$count" -eq 0 ]; then
+            break
+          fi
+
+          echo "$response" | jq -c '.[]'
+
+          page=$((page + 1))
+        done
+      }
+
+      line_number=1
+
+      while true; do
+        current_line=$(sed -n "${line_number}p" queue_groups.txt || true)
+
+        if [ -z "$current_line" ]; then
+          break
+        fi
+
+        CURRENT_GROUP_ID=$(echo "$current_line" | cut -f1)
+        CURRENT_GROUP_PATH=$(echo "$current_line" | cut -f2-)
+
+        echo "===================================="
+        echo "Revisando grupo:"
+        echo "ID: ${CURRENT_GROUP_ID}"
+        echo "PATH: ${CURRENT_GROUP_PATH}"
+        echo "===================================="
+
+        rm -f subgroups.jsonl
+        touch subgroups.jsonl
+
+        get_all_pages "groups/${CURRENT_GROUP_ID}/subgroups?all_available=true" > subgroups.jsonl
+
+        SUBGROUP_COUNT=$(wc -l < subgroups.jsonl | tr -d ' ')
+
+        if [ "$SUBGROUP_COUNT" -gt 0 ]; then
+          echo "El grupo tiene ${SUBGROUP_COUNT} subgrupo(s). Bajando al siguiente nivel..."
+
+          while IFS= read -r subgroup; do
+            SUBGROUP_ID=$(echo "$subgroup" | jq -r '.id')
+            SUBGROUP_PATH=$(echo "$subgroup" | jq -r '.full_path')
+
+            echo "${SUBGROUP_ID}	${SUBGROUP_PATH}" >> queue_groups.txt
+            echo "Agregado a revision: ${SUBGROUP_PATH}"
+          done < subgroups.jsonl
+
+        else
+          echo "Grupo hoja detectado, buscando proyectos directos..."
+          echo "Grupo hoja: ${CURRENT_GROUP_PATH}"
+
+          rm -f projects.jsonl
+          touch projects.jsonl
+
+          get_all_pages "groups/${CURRENT_GROUP_ID}/projects?include_subgroups=false" > projects.jsonl
+
+          PROJECT_COUNT=$(wc -l < projects.jsonl | tr -d ' ')
+
+          if [ "$PROJECT_COUNT" -eq 0 ]; then
+            echo "El grupo hoja no tiene proyectos directos: ${CURRENT_GROUP_PATH}"
+          else
+            echo "Proyectos encontrados en grupo hoja ${CURRENT_GROUP_PATH}: ${PROJECT_COUNT}"
+
+            while IFS= read -r project; do
+              PROJECT_ID=$(echo "$project" | jq -r '.id')
+              PROJECT_NAME=$(echo "$project" | jq -r '.name')
+              PROJECT_PATH=$(echo "$project" | jq -r '.path_with_namespace')
+
+              echo "${PROJECT_ID} | ${PROJECT_NAME} | ${PROJECT_PATH} | leaf_group=${CURRENT_GROUP_PATH}" >> leaf_projects.txt
+
+              echo "Proyecto hoja:"
+              echo "ID: ${PROJECT_ID}"
+              echo "Nombre: ${PROJECT_NAME}"
+              echo "Path: ${PROJECT_PATH}"
+              echo "Grupo hoja: ${CURRENT_GROUP_PATH}"
+            done < projects.jsonl
+          fi
+        fi
+
+        line_number=$((line_number + 1))
+      done
+
+      echo "===================================="
+      echo "Resultado final"
+      echo "===================================="
+
+      if [ ! -s leaf_projects.txt ]; then
+        echo "No se encontraron proyectos en grupos hoja." > leaf_projects.txt
+      fi
+
+      cat leaf_projects.txt
+
+      echo "Generando child-pipeline.yml..."
+
+      cat > child-pipeline.yml <<'YAML'
       stages:
         - test
 
-      test-project:
+      print-leaf-projects:
         stage: test
         image:
           name: quay.ocp.banorte.com/base/helm:git
-
         script:
-          - echo "Procesando proyecto ${PROJECT_NAME}"
-          - echo "ID ${PROJECT_ID}"
-          - echo "PATH ${PROJECT_PATH}"
-      EOF
+          - |
+            echo "Proyectos encontrados en grupos sin subgrupos:"
+            echo "Formato:"
+            echo "ID | Nombre | Path | Grupo hoja"
+            echo "===================================="
+            cat <<'PROJECTS'
+      YAML
 
+      sed 's/^/            /' leaf_projects.txt >> child-pipeline.yml
+
+      cat >> child-pipeline.yml <<'YAML'
+      PROJECTS
+      YAML
+
+      echo "===================================="
+      echo "Child pipeline generado:"
+      echo "===================================="
       cat child-pipeline.yml
 
   artifacts:
     paths:
       - child-pipeline.yml
+    expire_in: 1 hour
 
 trigger-child:
   stage: trigger
-
   trigger:
     include:
       - artifact: child-pipeline.yml
         job: generate-child
-
     strategy: depend
