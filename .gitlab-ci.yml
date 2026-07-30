@@ -4,21 +4,31 @@ stages:
 
 
 
+
 generate-child:
   stage: generate
-  image: 
+  image:
     name: quay.ocp.banorte.com/base/helm:git
-
 
   script:
     - |
-      PROJECTS=$(curl -s -k \
-        --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
-        "$CI_API_V4_URL/groups/$GROUP_ID_SEARCH/projects?include_subgroups=true&per_page=100")
+      TOTAL=0
 
-      echo "$PROJECTS" | jq -c '.[]' | while read project; do
-        PROJECT_ID=$(echo "$project" | jq -r '.id')
-        PROJECT_NAME=$(echo "$project" | jq -r '.name')
+      while true; do
 
-        echo "Proyecto: $PROJECT_NAME ($PROJECT_ID)"
+        RESPONSE=$(curl -s -k \
+          --header "PRIVATE-TOKEN:$ACCESS_TOKEN" \
+          "$CI_API_V4_URL/groups/$GROUP_ID_SEARCH/projects?include_subgroups=true&per_page=100&page=$PAGE")
+
+        COUNT=$(echo "$RESPONSE" | jq length)
+
+        [ "$COUNT" -eq 0 ] && break
+
+        TOTAL=$((TOTAL+COUNT))
+
+        echo "$RESPONSE" | jq -r '.[].name'
+
+        PAGE=$((PAGE+1))
       done
+
+      echo "Total proyectos: $TOTAL"
