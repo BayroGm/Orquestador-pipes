@@ -8,6 +8,7 @@ import sys
 import urllib.parse
 import urllib.request
 import urllib.error
+import subprocess
 from collections import deque
 
 
@@ -15,35 +16,17 @@ ACCESS_TOKEN = os.getenv("ACCESS_TOKEN", "").strip()
 CI_API_V4_URL = os.getenv("CI_API_V4_URL", "").strip().rstrip("/")
 GROUP_ID_SEARCH = os.getenv("GROUP_ID_SEARCH", "").strip()
 
-CHILD_JOB_IMAGE = os.getenv(
-    "CHILD_JOB_IMAGE",
-    "quay.ocp.banorte.com/base/helm:git"
-).strip()
+GROUP_VARIABLE_NAME = os.getenv("GROUP_VARIABLE_NAME", "CONFIG_CICD").strip()
+CONFIG_CICD_DIR = os.getenv("CONFIG_CICD_DIR", "config-cicds").strip()
 
-CONFIG_CICD_DIR = os.getenv(
-    "CONFIG_CICD_DIR",
-    "config_cicd"
-).strip()
+GIT_USER_NAME = os.getenv("GIT_USER_NAME", "GitLab CI Bot").strip()
+GIT_USER_EMAIL = os.getenv("GIT_USER_EMAIL", "gitlab-ci@banorte.com").strip()
 
-OUTPUT_CHILD_PIPELINE = os.getenv(
-    "OUTPUT_CHILD_PIPELINE",
-    "child-pipeline.yml"
-).strip()
+CI_SERVER_HOST = os.getenv("CI_SERVER_HOST", "").strip()
+CI_PROJECT_PATH = os.getenv("CI_PROJECT_PATH", "").strip()
+CI_COMMIT_REF_NAME = os.getenv("CI_COMMIT_REF_NAME", "").strip()
 
-OUTPUT_PROJECTS_TXT = os.getenv(
-    "OUTPUT_PROJECTS_TXT",
-    "leaf_projects.txt"
-).strip()
-
-OUTPUT_PROJECTS_JSON = os.getenv(
-    "OUTPUT_PROJECTS_JSON",
-    "leaf_projects.json"
-).strip()
-
-GROUP_VARIABLE_NAME = os.getenv(
-    "GROUP_VARIABLE_NAME",
-    "CONFIG_CICD"
-).strip()
+DRY_RUN = os.getenv("DRY_RUN", "false").strip().lower() == "true"
 
 
 def fail(message):
@@ -60,6 +43,30 @@ def validate_env():
 
     if not GROUP_ID_SEARCH:
         fail("Falta la variable GROUP_ID_SEARCH")
+
+    if not CONFIG_CICD_DIR:
+        fail("Falta la variable CONFIG_CICD_DIR")
+
+    if not GROUP_VARIABLE_NAME:
+        fail("Falta la variable GROUP_VARIABLE_NAME")
+
+
+def safe_string(value):
+    if value is None:
+        return ""
+
+    return str(value).replace("\n", " ").replace("\r", " ").strip()
+
+
+def safe_folder_name(value):
+    value = safe_string(value).lower()
+    value = re.sub(r"[^a-z0-9._-]+", "-", value)
+    value = value.strip("-")
+
+    if not value:
+        value = "grupo"
+
+    return value[:120]
 
 
 def encode_gitlab_id(value):
@@ -162,28 +169,6 @@ def gitlab_get_all_pages(path, extra_params=None):
     return all_items
 
 
-def safe_string(value):
-    if value is None:
-        return ""
-
-    return str(value).replace("\n", " ").replace("\r", " ").strip()
-
-
-def safe_folder_name(value):
-    value = safe_string(value).lower()
-    value = re.sub(r"[^a-z0-9._-]+", "-", value)
-    value = value.strip("-")
-
-    if not value:
-        value = "grupo"
-
-    return value[:120]
-
-
-def escape_single_quotes(value):
-    return safe_string(value).replace("'", "'\"'\"'")
-
-
 def get_group(group_id_or_path):
     encoded = encode_gitlab_id(group_id_or_path)
     return gitlab_get(f"groups/{encoded}")
@@ -214,121 +199,39 @@ def get_direct_projects(group_id):
 
 def get_group_variable(group_id, variable_name):
     encoded_group_id = encode_gitlab_id(group_id)
-    encoded_variable = urllib.parse.quote(variable_name, safe="")
+    encoded_variable_name = urllib.parse.quote(variable_name, safe="")
 
     return gitlab_get(
-        f"groups/{encoded_group_id}/variables/{encoded_variable}",
+        f"groups/{encoded_group_id}/variables/{encoded_variable_name}",
         allow_404=True
     )
 
 
-def save_config_cicd_if_needed(leaf_group):
-    group_id = safe_string(leaf_group.get("id"))
-    group_name = safe_string(leaf_group.get("name"))
-    group_path = safe_string(leaf_group.get("full_path"))
+def run_command(command, allow_error=False):
+    result = subprocess.run(
+        command,
+        text=True,
+        capture_output=True
+    )
 
-    folder_name = safe_folder_name(group_name)
-    target_dir = os.path.join(CONFIG_CICD_DIR, folder_name)
-    target_file = os.path.join(target_dir, f"{GROUP_VARIABLE_NAME}.json")
+    if result.stdout:
+        print(result.stdout.strip())
 
-    os.makedirs(target_dir, exist_ok=True)
+    if result.returncode != 0:
+        if result.stderr:
+            print(result.stderr.strip())
 
-    if os.path.exists(target_file):
-        print(f"CONFIG_CICD ya existe, no se vuelve a escribir: {target_file}")
-        return {
-            "exists": True,
-            "created": False,
-            "found": True,
-            "valid_json": True,
-            "path": target_file,
-            "message": "Ya existia localmente"
-        }
+        if not allow_error:
+            raise RuntimeError(
+                "Error ejecutando comando: " + " ".join(command)
+            )
 
-    print(f"Buscando variable {GROUP_VARIABLE_NAME} en grupo hoja: {group_path}")
-
-    variable = get_group_variable(group_id, GROUP_VARIABLE_NAME)
-
-    if variable is None:
-        print(f"No existe variable {GROUP_VARIABLE_NAME} en grupo: {group_path}")
-        return {
-            "exists": False,
-            "created": False,
-            "found": False,
-            "valid_json": False,
-            "path": target_file,
-            "message": "Variable no encontrada"
-        }
-
-    raw_value = variable.get("value", "")
-
-    if raw_value is None or str(raw_value).strip() == "":
-        print(f"La variable {GROUP_VARIABLE_NAME} esta vacia en grupo: {group_path}")
-        return {
-            "exists": False,
-            "created": False,
-            "found": True,
-            "valid_json": False,
-            "path": target_file,
-            "message": "Variable vacia"
-        }
-
-    try:
-        parsed_json = json.loads(raw_value)
-    except json.JSONDecodeError as error:
-        print(f"ERROR: La variable {GROUP_VARIABLE_NAME} no es JSON valido en grupo: {group_path}")
-        print(f"Detalle: {str(error)}")
-
-        invalid_file = os.path.join(target_dir, f"{GROUP_VARIABLE_NAME}.invalid.txt")
-
-        with open(invalid_file, "w", encoding="utf-8") as file:
-            file.write(str(raw_value))
-
-        return {
-            "exists": False,
-            "created": False,
-            "found": True,
-            "valid_json": False,
-            "path": invalid_file,
-            "message": "JSON invalido, se guardo como .invalid.txt"
-        }
-
-    with open(target_file, "w", encoding="utf-8") as file:
-        json.dump(parsed_json, file, indent=2, ensure_ascii=False)
-
-    print(f"CONFIG_CICD guardado correctamente en: {target_file}")
-
-    return {
-        "exists": False,
-        "created": True,
-        "found": True,
-        "valid_json": True,
-        "path": target_file,
-        "message": "Archivo creado"
-    }
+    return result
 
 
-def normalize_project(project, leaf_group, config_status):
-    return {
-        "project_id": safe_string(project.get("id")),
-        "project_name": safe_string(project.get("name")),
-        "project_path": safe_string(project.get("path_with_namespace")),
-        "project_web_url": safe_string(project.get("web_url")),
-        "leaf_group_id": safe_string(leaf_group.get("id")),
-        "leaf_group_name": safe_string(leaf_group.get("name")),
-        "leaf_group_path": safe_string(leaf_group.get("full_path")),
-        "config_cicd_found": config_status.get("found", False),
-        "config_cicd_created": config_status.get("created", False),
-        "config_cicd_exists": config_status.get("exists", False),
-        "config_cicd_valid_json": config_status.get("valid_json", False),
-        "config_cicd_path": config_status.get("path", ""),
-        "config_cicd_message": config_status.get("message", ""),
-    }
-
-
-def find_leaf_projects(root_group):
+def find_leaf_groups(root_group):
     queue = deque()
     visited_groups = set()
-    leaf_projects = []
     leaf_groups = []
 
     queue.append({
@@ -363,14 +266,14 @@ def find_leaf_projects(root_group):
         subgroups = get_subgroups(group_id)
 
         if subgroups:
-            print(f"Este grupo tiene {len(subgroups)} subgrupo(s). Bajando al siguiente nivel...")
+            print(f"Este grupo tiene {len(subgroups)} subgrupo(s). Bajando al siguiente nivel.")
 
             for subgroup in subgroups:
                 subgroup_id = safe_string(subgroup.get("id"))
                 subgroup_name = safe_string(subgroup.get("name"))
                 subgroup_path = safe_string(subgroup.get("full_path"))
 
-                print(f"Subgrupo encontrado: {subgroup_path}")
+                print(f"Subgrupo detectado: {subgroup_path}")
 
                 queue.append({
                     "id": subgroup_id,
@@ -385,100 +288,235 @@ def find_leaf_projects(root_group):
 
         leaf_groups.append(current_group)
 
-        config_status = save_config_cicd_if_needed(current_group)
+    return leaf_groups, visited_groups
 
-        projects = get_direct_projects(group_id)
 
-        if not projects:
-            print(f"El grupo hoja no tiene proyectos directos: {group_path}")
-            continue
+def validate_json_value(raw_value, group_path):
+    if raw_value is None or str(raw_value).strip() == "":
+        print(f"La variable {GROUP_VARIABLE_NAME} esta vacia en grupo: {group_path}")
+        return None, "Variable vacia"
 
-        print(f"Proyectos directos encontrados en ultimo nivel: {len(projects)}")
+    try:
+        parsed_json = json.loads(raw_value)
+        return parsed_json, "JSON valido"
 
-        for project in projects:
-            item = normalize_project(project, current_group, config_status)
-            leaf_projects.append(item)
+    except json.JSONDecodeError as error:
+        print(f"ERROR: La variable {GROUP_VARIABLE_NAME} no es JSON valido en grupo: {group_path}")
+        print(f"Detalle: {str(error)}")
+        return None, "JSON invalido"
 
-            print("Proyecto de ultimo nivel:")
-            print(f"ID: {item['project_id']}")
-            print(f"Nombre: {item['project_name']}")
-            print(f"Path: {item['project_path']}")
-            print(f"Grupo hoja: {item['leaf_group_path']}")
-            print(f"CONFIG_CICD: {item['config_cicd_message']}")
+
+def build_config_path_for_group(group):
+    group_name = safe_string(group.get("name"))
+    folder_name = safe_folder_name(group_name)
+
+    group_dir = os.path.join(CONFIG_CICD_DIR, folder_name)
+    config_file = os.path.join(group_dir, f"{GROUP_VARIABLE_NAME}.json")
+
+    return group_dir, config_file
+
+
+def save_group_config_if_needed(group):
+    group_id = safe_string(group.get("id"))
+    group_name = safe_string(group.get("name"))
+    group_path = safe_string(group.get("full_path"))
+
+    group_dir, config_file = build_config_path_for_group(group)
+
+    print("")
+    print("Buscando CONFIG_CICD")
+    print(f"Grupo: {group_name}")
+    print(f"Path: {group_path}")
+
+    variable = get_group_variable(group_id, GROUP_VARIABLE_NAME)
+
+    if variable is None:
+        print(f"No existe variable {GROUP_VARIABLE_NAME} en grupo hoja: {group_path}")
+        return {
+            "group_id": group_id,
+            "group_name": group_name,
+            "group_path": group_path,
+            "found": False,
+            "changed": False,
+            "path": config_file,
+            "message": "Variable no encontrada"
+        }
+
+    raw_value = variable.get("value", "")
+    parsed_json, validation_message = validate_json_value(raw_value, group_path)
+
+    if parsed_json is None:
+        invalid_dir = group_dir
+        invalid_file = os.path.join(invalid_dir, f"{GROUP_VARIABLE_NAME}.invalid.txt")
+
+        os.makedirs(invalid_dir, exist_ok=True)
+
+        with open(invalid_file, "w", encoding="utf-8") as file:
+            file.write(str(raw_value))
+
+        print(f"Se guardo respaldo invalido en: {invalid_file}")
+
+        return {
+            "group_id": group_id,
+            "group_name": group_name,
+            "group_path": group_path,
+            "found": True,
+            "changed": True,
+            "path": invalid_file,
+            "message": validation_message
+        }
+
+    new_content = json.dumps(
+        parsed_json,
+        indent=2,
+        ensure_ascii=False,
+        sort_keys=True
+    ) + "\n"
+
+    os.makedirs(group_dir, exist_ok=True)
+
+    if os.path.exists(config_file):
+        with open(config_file, "r", encoding="utf-8") as file:
+            current_content = file.read()
+
+        if current_content == new_content:
+            print(f"Sin cambios: {config_file}")
+
+            return {
+                "group_id": group_id,
+                "group_name": group_name,
+                "group_path": group_path,
+                "found": True,
+                "changed": False,
+                "path": config_file,
+                "message": "Sin cambios"
+            }
+
+    with open(config_file, "w", encoding="utf-8") as file:
+        file.write(new_content)
+
+    print(f"CONFIG_CICD actualizado: {config_file}")
 
     return {
-        "visited_groups_count": len(visited_groups),
-        "leaf_groups_count": len(leaf_groups),
-        "leaf_projects": leaf_projects,
+        "group_id": group_id,
+        "group_name": group_name,
+        "group_path": group_path,
+        "found": True,
+        "changed": True,
+        "path": config_file,
+        "message": "Archivo creado o actualizado"
     }
 
 
-def write_leaf_projects_txt(projects):
-    with open(OUTPUT_PROJECTS_TXT, "w", encoding="utf-8") as file:
-        if not projects:
-            file.write("No se encontraron proyectos en grupos hoja.\n")
-            return
+def configure_git_remote():
+    if not CI_SERVER_HOST:
+        print("CI_SERVER_HOST no existe. No se modificara el remote de git.")
+        return
 
-        for project in projects:
-            file.write(
-                f"{project['project_id']} | "
-                f"{project['project_name']} | "
-                f"{project['project_path']} | "
-                f"leaf_group={project['leaf_group_path']} | "
-                f"config_cicd={project['config_cicd_path']} | "
-                f"config_status={project['config_cicd_message']}\n"
-            )
+    if not CI_PROJECT_PATH:
+        print("CI_PROJECT_PATH no existe. No se modificara el remote de git.")
+        return
+
+    encoded_token = urllib.parse.quote(ACCESS_TOKEN, safe="")
+    encoded_project_path = urllib.parse.quote(CI_PROJECT_PATH, safe="/")
+
+    remote_url = (
+        f"https://oauth2:{encoded_token}@"
+        f"{CI_SERVER_HOST}/"
+        f"{encoded_project_path}.git"
+    )
+
+    print("Configurando remote origin con token.")
+    run_command(["git", "remote", "set-url", "origin", remote_url])
 
 
-def write_leaf_projects_json(projects):
-    with open(OUTPUT_PROJECTS_JSON, "w", encoding="utf-8") as file:
-        json.dump(projects, file, indent=2, ensure_ascii=False)
+def commit_and_push_if_needed():
+    print("")
+    print("====================================")
+    print("Validando cambios para commit")
+    print("====================================")
+
+    run_command(["git", "config", "user.name", GIT_USER_NAME])
+    run_command(["git", "config", "user.email", GIT_USER_EMAIL])
+
+    status = run_command(
+        ["git", "status", "--porcelain", "--", CONFIG_CICD_DIR],
+        allow_error=False
+    )
+
+    if not status.stdout.strip():
+        print(f"No hay cambios en {CONFIG_CICD_DIR}. No se genera commit.")
+        return False
+
+    print("Cambios detectados:")
+    print(status.stdout.strip())
+
+    if DRY_RUN:
+        print("DRY_RUN=true. No se hara commit ni push.")
+        return True
+
+    configure_git_remote()
+
+    run_command(["git", "add", CONFIG_CICD_DIR])
+
+    commit_message = f"Actualiza {GROUP_VARIABLE_NAME} de grupos hoja [skip ci]"
+
+    commit_result = run_command(
+        ["git", "commit", "-m", commit_message],
+        allow_error=True
+    )
+
+    if commit_result.returncode != 0:
+        print("No se pudo crear commit. Puede que no existan cambios reales.")
+        return False
+
+    branch = CI_COMMIT_REF_NAME
+
+    if not branch:
+        branch = "main"
+
+    print(f"Enviando cambios a rama: {branch}")
+    run_command(["git", "push", "origin", f"HEAD:{branch}"])
+
+    print("Commit enviado correctamente.")
+    return True
 
 
-def write_child_pipeline_print_only(projects):
-    with open(OUTPUT_CHILD_PIPELINE, "w", encoding="utf-8") as file:
-        file.write("stages:\n")
-        file.write("  - test\n")
-        file.write("\n")
+def print_leaf_project_summary(leaf_groups):
+    """
+    No imprime todos los proyectos.
+    Solo imprime un resumen por grupo hoja.
+    """
+    print("")
+    print("====================================")
+    print("Resumen de proyectos por grupo hoja")
+    print("====================================")
 
-        file.write("print-leaf-projects:\n")
-        file.write("  stage: test\n")
-        file.write("  image:\n")
-        file.write(f"    name: {CHILD_JOB_IMAGE}\n")
-        file.write("  script:\n")
-        file.write("    - echo 'Proyectos encontrados solo en grupos de ultimo nivel:'\n")
-        file.write("    - echo 'Formato ID | Nombre | Path | Grupo hoja | CONFIG_CICD'\n")
-        file.write("    - echo '===================================='\n")
+    total_projects = 0
 
-        if not projects:
-            file.write("    - echo 'No se encontraron proyectos en grupos hoja.'\n")
-            return
+    for group in leaf_groups:
+        group_id = safe_string(group.get("id"))
+        group_path = safe_string(group.get("full_path"))
 
-        for project in projects:
-            line = (
-                f"{project['project_id']} | "
-                f"{project['project_name']} | "
-                f"{project['project_path']} | "
-                f"leaf_group={project['leaf_group_path']} | "
-                f"config_cicd={project['config_cicd_path']} | "
-                f"config_status={project['config_cicd_message']}"
-            )
+        projects = get_direct_projects(group_id)
+        count = len(projects)
+        total_projects += count
 
-            escaped_line = escape_single_quotes(line)
-            file.write(f"    - echo '{escaped_line}'\n")
+        print(f"{group_path}: {count} proyecto(s) directos")
+
+    print(f"Total proyectos directos en grupos hoja: {total_projects}")
 
 
 def main():
     validate_env()
 
     print("====================================")
-    print("Buscando proyectos en grupos hoja")
+    print("Sincronizando CONFIG_CICD de grupos hoja")
     print("====================================")
     print(f"CI_API_V4_URL={CI_API_V4_URL}")
     print(f"GROUP_ID_SEARCH={GROUP_ID_SEARCH}")
-    print(f"CHILD_JOB_IMAGE={CHILD_JOB_IMAGE}")
-    print(f"CONFIG_CICD_DIR={CONFIG_CICD_DIR}")
     print(f"GROUP_VARIABLE_NAME={GROUP_VARIABLE_NAME}")
+    print(f"CONFIG_CICD_DIR={CONFIG_CICD_DIR}")
 
     root_group = get_group(GROUP_ID_SEARCH)
 
@@ -492,38 +530,56 @@ def main():
     print(f"Nombre: {root_group_name}")
     print(f"Path: {root_group_path}")
 
-    result = find_leaf_projects(root_group)
-    projects = result["leaf_projects"]
+    leaf_groups, visited_groups = find_leaf_groups(root_group)
 
     print("")
     print("====================================")
-    print("Resumen final")
+    print("Grupos hoja encontrados")
     print("====================================")
-    print(f"Grupos revisados: {result['visited_groups_count']}")
-    print(f"Grupos hoja encontrados: {result['leaf_groups_count']}")
-    print(f"Proyectos encontrados en grupos hoja: {len(projects)}")
+    print(f"Grupos revisados: {len(visited_groups)}")
+    print(f"Grupos hoja: {len(leaf_groups)}")
 
-    write_leaf_projects_txt(projects)
-    write_leaf_projects_json(projects)
-    write_child_pipeline_print_only(projects)
+    # Esto solo imprime resumen por grupo, no imprime todos los proyectos.
+    print_leaf_project_summary(leaf_groups)
+
+    results = []
+
+    for group in leaf_groups:
+        result = save_group_config_if_needed(group)
+        results.append(result)
 
     print("")
-    print("Archivos generados:")
-    print(f"- {OUTPUT_PROJECTS_TXT}")
-    print(f"- {OUTPUT_PROJECTS_JSON}")
-    print(f"- {OUTPUT_CHILD_PIPELINE}")
-    print(f"- {CONFIG_CICD_DIR}/")
+    print("====================================")
+    print("Resumen CONFIG_CICD")
+    print("====================================")
+
+    found_count = 0
+    changed_count = 0
+    missing_count = 0
+
+    for result in results:
+        if result["found"]:
+            found_count += 1
+        else:
+            missing_count += 1
+
+        if result["changed"]:
+            changed_count += 1
+
+        print(
+            f"{result['group_path']} | "
+            f"found={result['found']} | "
+            f"changed={result['changed']} | "
+            f"path={result['path']} | "
+            f"message={result['message']}"
+        )
 
     print("")
-    print("Contenido de leaf_projects.txt:")
-    print("====================================")
-    with open(OUTPUT_PROJECTS_TXT, "r", encoding="utf-8") as file:
-        print(file.read())
+    print(f"Variables encontradas: {found_count}")
+    print(f"Variables no encontradas: {missing_count}")
+    print(f"Archivos creados o actualizados: {changed_count}")
 
-    print("Contenido de child-pipeline.yml:")
-    print("====================================")
-    with open(OUTPUT_CHILD_PIPELINE, "r", encoding="utf-8") as file:
-        print(file.read())
+    commit_and_push_if_needed()
 
 
 if __name__ == "__main__":
