@@ -447,7 +447,7 @@ def write_child_pipeline_print_only(projects):
         file.write(f"    name: {CHILD_JOB_IMAGE}\n")
         file.write("  script:\n")
         file.write("    - echo 'Proyectos encontrados solo en grupos de ultimo nivel:'\n")
-        file.write("    - echo 'Formato: ID | Nombre | Path | Grupo hoja | CONFIG_CICD'\n")
+        file.write("    - echo 'Formato ID | Nombre | Path | Grupo hoja | CONFIG_CICD'\n")
         file.write("    - echo '===================================='\n")
 
         if not projects:
