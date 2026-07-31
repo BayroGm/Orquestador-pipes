@@ -22,15 +22,29 @@ DATA_PROJECT_ID = os.getenv("DATA_PROJECT_ID", "7126").strip()
 DATA_PROJECT_BRANCH = os.getenv("DATA_PROJECT_BRANCH", "main").strip()
 
 CONFIG_CICD_DIR = os.getenv("CONFIG_CICD_DIR", "config-cicds").strip()
+
 DATOS_EJECUCION_DIR = os.getenv("DATOS_EJECUCION_DIR", "datos_ejecucion").strip()
 DATOS_EJECUCION_FILE = os.getenv("DATOS_EJECUCION_FILE", "datos_ejecucion.json").strip()
 
 GIT_USER_NAME = os.getenv("GIT_USER_NAME", "GitLab CI Bot").strip()
 GIT_USER_EMAIL = os.getenv("GIT_USER_EMAIL", "gitlab-ci@banorte.com").strip()
 
-CLONE_DIR = os.getenv("DATOS_ORQUESTADOR_CLONE_DIR", "_datos_orquestador_ejecucion").strip()
+CLONE_DIR = os.getenv("DATOS_ORQUESTADOR_CLONE_DIR", "_datos_orquestador_datos_ejecucion").strip()
 
-PROD_ENV_NAMES = {"produccion", "producción", "prod", "prd"}
+PROD_ENVIRONMENTS = {
+    "produccion",
+    "producción",
+    "prod",
+    "prd"
+}
+
+PROD_BRANCHES = {
+    "main",
+    "master",
+    "prod",
+    "produccion",
+    "producción"
+}
 
 
 def log(message):
@@ -174,7 +188,9 @@ def gitlab_get_all_pages(path, extra_params=None):
 
 
 def get_group(group_id_or_path):
-    return gitlab_get(f"groups/{encode_gitlab_id(group_id_or_path)}")
+    return gitlab_get(
+        f"groups/{encode_gitlab_id(group_id_or_path)}"
+    )
 
 
 def get_subgroups(group_id):
@@ -197,12 +213,14 @@ def get_direct_projects(group_id):
 
 
 def get_project(project_id):
-    return gitlab_get(f"projects/{encode_gitlab_id(project_id)}")
+    return gitlab_get(
+        f"projects/{encode_gitlab_id(project_id)}"
+    )
 
 
-def get_project_pipelines(project_id, ref=None, per_page=1):
+def get_project_pipelines(project_id, ref=None):
     params = {
-        "per_page": per_page
+        "per_page": 1
     }
 
     if ref:
@@ -217,15 +235,6 @@ def get_project_pipelines(project_id, ref=None, per_page=1):
 def get_pipeline_jobs(project_id, pipeline_id):
     return gitlab_get_all_pages(
         f"projects/{encode_gitlab_id(project_id)}/pipelines/{pipeline_id}/jobs"
-    )
-
-
-def get_project_branches(project_id, search_text):
-    return gitlab_get_all_pages(
-        f"projects/{encode_gitlab_id(project_id)}/repository/branches",
-        {
-            "search": search_text
-        }
     )
 
 
@@ -310,16 +319,19 @@ def find_leaf_groups(root_group):
     visited = set()
     leaf_groups = []
 
-    queue.append({
-        "id": safe_string(root_group.get("id")),
-        "name": safe_string(root_group.get("name")),
-        "full_path": safe_string(root_group.get("full_path"))
-    })
+    queue.append(
+        {
+            "id": safe_string(root_group.get("id")),
+            "name": safe_string(root_group.get("name")),
+            "full_path": safe_string(root_group.get("full_path"))
+        }
+    )
 
     while queue:
         group = queue.popleft()
 
         group_id = safe_string(group.get("id"))
+        group_path = safe_string(group.get("full_path"))
 
         if not group_id:
             continue
@@ -329,19 +341,19 @@ def find_leaf_groups(root_group):
 
         visited.add(group_id)
 
-        group_path = safe_string(group.get("full_path"))
-
         subgroups = get_subgroups(group_id)
 
         if subgroups:
             print(f"[GRUPO] {group_path} -> {len(subgroups)} subgrupo(s)")
 
             for subgroup in subgroups:
-                queue.append({
-                    "id": safe_string(subgroup.get("id")),
-                    "name": safe_string(subgroup.get("name")),
-                    "full_path": safe_string(subgroup.get("full_path"))
-                })
+                queue.append(
+                    {
+                        "id": safe_string(subgroup.get("id")),
+                        "name": safe_string(subgroup.get("name")),
+                        "full_path": safe_string(subgroup.get("full_path"))
+                    }
+                )
         else:
             print(f"[HOJA] {group_path}")
             leaf_groups.append(group)
@@ -361,7 +373,7 @@ def load_config_cicd_for_group(group):
     )
 
     if not os.path.exists(config_path):
-        print(f"[SIN ARCHIVO] {config_path}")
+        print(f"[SIN CONFIG_CICD] {config_path}")
         return None
 
     try:
@@ -374,293 +386,198 @@ def load_config_cicd_for_group(group):
         return None
 
 
-def is_production_entry(entry):
+def is_main_entry(entry):
     environment = safe_string(entry.get("environment")).lower()
     branch = safe_string(entry.get("branch")).lower()
 
-    if environment in PROD_ENV_NAMES:
+    if environment in PROD_ENVIRONMENTS:
         return True
 
-    if branch in {"main", "master", "prod", "produccion", "producción"}:
+    if branch in PROD_BRANCHES:
         return True
 
     return False
 
 
-def is_branch_pattern(branch):
-    branch = safe_string(branch)
+def get_latest_pipeline_url(project_id, branch_name):
+    branch_name = safe_string(branch_name)
 
-    if not branch:
-        return False
+    if not branch_name:
+        return ""
 
-    return branch.endswith("-") or "*" in branch
+    if "*" in branch_name:
+        return ""
 
-
-def expand_branch_refs(project_id, branch_value):
-    branch_value = safe_string(branch_value)
-
-    if not branch_value:
-        return []
-
-    if "*" in branch_value:
-        search_text = branch_value.replace("*", "")
-        branches = get_project_branches(project_id, search_text)
-
-        return [
-            safe_string(branch.get("name"))
-            for branch in branches
-            if safe_string(branch.get("name"))
-        ]
-
-    if branch_value.endswith("-"):
-        branches = get_project_branches(project_id, branch_value)
-
-        return [
-            safe_string(branch.get("name"))
-            for branch in branches
-            if safe_string(branch.get("name")).startswith(branch_value)
-        ]
-
-    return [branch_value]
-
-
-def get_latest_pipeline_info(project_id, branch_name):
-    pipelines = get_project_pipelines(project_id, ref=branch_name, per_page=1)
+    pipelines = get_project_pipelines(project_id, ref=branch_name)
 
     if not pipelines:
-        return {
-            "exists": False,
-            "id": "",
-            "status": "false",
-            "pipeline_status": "",
-            "path_last_pipeline": ""
-        }
+        return ""
+
+    return safe_string(pipelines[0].get("web_url"))
+
+
+def get_latest_pipeline_with_jobs(project_id, branch_name):
+    branch_name = safe_string(branch_name)
+
+    result = {
+        "pipeline_id": "",
+        "pipeline_status": "",
+        "pipeline_url": "",
+        "jobs": []
+    }
+
+    if not branch_name:
+        return result
+
+    pipelines = get_project_pipelines(project_id, ref=branch_name)
+
+    if not pipelines:
+        return result
 
     pipeline = pipelines[0]
-    pipeline_status = safe_string(pipeline.get("status"))
-    web_url = safe_string(pipeline.get("web_url"))
 
-    return {
-        "exists": True,
-        "id": safe_string(pipeline.get("id")),
-        "status": "true" if pipeline_status == "success" else "false",
-        "pipeline_status": pipeline_status,
-        "path_last_pipeline": web_url
-    }
+    result["pipeline_id"] = safe_string(pipeline.get("id"))
+    result["pipeline_status"] = safe_string(pipeline.get("status"))
+    result["pipeline_url"] = safe_string(pipeline.get("web_url"))
+
+    if result["pipeline_id"]:
+        result["jobs"] = get_pipeline_jobs(project_id, result["pipeline_id"])
+
+    return result
 
 
 def find_job_by_name(jobs, job_name):
     expected = safe_string(job_name)
 
     for job in jobs:
-        current_name = safe_string(job.get("name"))
+        current = safe_string(job.get("name"))
 
-        if current_name == expected:
+        if current == expected:
             return job
 
     return None
 
 
-def job_to_status_and_url(job):
+def is_job_success(job):
     if not job:
-        return {
-            "exists": False,
-            "status": "false",
-            "job_status": "",
-            "path": ""
-        }
+        return False
 
-    job_status = safe_string(job.get("status"))
-
-    return {
-        "exists": True,
-        "status": "true" if job_status == "success" else "false",
-        "job_status": job_status,
-        "path": safe_string(job.get("web_url"))
-    }
+    return safe_string(job.get("status")) == "success"
 
 
-def cluster_is_sala_b(cluster):
-    cluster_name = safe_string(cluster.get("name")).lower()
+def cluster_is_sala_b(cluster_name):
+    cluster_name = safe_string(cluster_name).lower()
 
-    if "prdsb" in cluster_name:
-        return True
-
-    return False
+    return "prdsb" in cluster_name
 
 
-def build_non_prod_execution(project, project_id, config_entries):
-    project_name = safe_string(project.get("name"))
-    project_path = safe_string(project.get("path_with_namespace"))
+def build_prev_releases(project_id, cd_entries):
+    releases = []
 
-    executions = []
-
-    for entry in config_entries:
-        if is_production_entry(entry):
+    for entry in cd_entries:
+        if is_main_entry(entry):
             continue
 
-        branch_value = safe_string(entry.get("branch"))
         environment = safe_string(entry.get("environment"))
-        ci = safe_string(entry.get("ci"))
+        branch = safe_string(entry.get("branch"))
 
-        branch_refs = expand_branch_refs(project_id, branch_value)
+        path_last_pipeline = get_latest_pipeline_url(
+            project_id,
+            branch
+        )
 
-        if not branch_refs:
-            executions.append({
+        releases.append(
+            {
                 "environment": environment,
-                "ci": ci,
-                "branch": branch_value,
-                "path_last_pipeline": "",
-                "status": "false",
-                "pipeline_status": "",
-                "message": "No se encontro branch para el patron"
-            })
+                "branch": branch,
+                "path_last_pipeline": path_last_pipeline
+            }
+        )
+
+    return releases
+
+
+def build_main_clusters(project_id, cd_entries):
+    sala_a_clusters = []
+    sala_b_clusters = []
+
+    sala_a_status_values = []
+    sala_b_status_values = []
+
+    for entry in cd_entries:
+        if not is_main_entry(entry):
             continue
 
-        for branch_name in branch_refs:
-            pipeline_info = get_latest_pipeline_info(project_id, branch_name)
+        branch = safe_string(entry.get("branch"))
 
-            executions.append({
-                "environment": environment,
-                "ci": ci,
-                "branch": branch_name,
-                "path_last_pipeline": pipeline_info["path_last_pipeline"],
-                "status": pipeline_info["status"],
-                "pipeline_status": pipeline_info["pipeline_status"]
-            })
+        pipeline_info = get_latest_pipeline_with_jobs(
+            project_id,
+            branch
+        )
 
-    if not executions:
-        return None
-
-    return {
-        "name": project_name,
-        "path": project_path,
-        "ejecuciones": executions
-    }
-
-
-def build_prod_execution(project, project_id, config_entries):
-    project_name = safe_string(project.get("name"))
-    project_path = safe_string(project.get("path_with_namespace"))
-
-    prod_entries = [
-        entry
-        for entry in config_entries
-        if is_production_entry(entry)
-    ]
-
-    if not prod_entries:
-        return None
-
-    result_by_sala = {
-        "sala_a": {
-            "name": project_name,
-            "path": project_path,
-            "status": "false",
-            "excluido": "true",
-            "clusters": []
-        },
-        "sala_b": {
-            "name": project_name,
-            "path": project_path,
-            "status": "false",
-            "excluido": "true",
-            "clusters": []
-        }
-    }
-
-    any_success_sala_a = False
-    any_success_sala_b = False
-    any_cluster_sala_a = False
-    any_cluster_sala_b = False
-
-    for entry in prod_entries:
-        branch_value = safe_string(entry.get("branch"))
         clusters = entry.get("clusters", [])
 
         if not isinstance(clusters, list):
             clusters = []
 
-        pipeline_info = get_latest_pipeline_info(project_id, branch_value)
-        jobs = []
-
-        if pipeline_info["exists"] and pipeline_info["id"]:
-            jobs = get_pipeline_jobs(project_id, pipeline_info["id"])
-
-        push_job = find_job_by_name(jobs, "push-image")
-        push_job_info = job_to_status_and_url(push_job)
-
         for cluster in clusters:
             cluster_name = safe_string(cluster.get("name"))
+            name_job = f"deploy-{cluster_name}"
 
-            deploy_job_name = f"deploy-{cluster_name}"
-            deploy_job = find_job_by_name(jobs, deploy_job_name)
-            deploy_job_info = job_to_status_and_url(deploy_job)
-
-            cluster_status = (
-                push_job_info["status"] == "true"
-                and deploy_job_info["status"] == "true"
+            deploy_job = find_job_by_name(
+                pipeline_info["jobs"],
+                name_job
             )
+
+            job_ok = is_job_success(deploy_job)
 
             cluster_item = {
                 "name": cluster_name,
-                "branch": branch_value,
-                "path_last_pipeline": pipeline_info["path_last_pipeline"],
-                "pipeline_status": pipeline_info["pipeline_status"],
-                "path_job_push_image": push_job_info["path"],
-                "status_job_push_image": push_job_info["status"],
-                "job_status_push_image": push_job_info["job_status"],
-                "path_job_deploy": deploy_job_info["path"],
-                "status_job_deploy": deploy_job_info["status"],
-                "job_status_deploy": deploy_job_info["job_status"],
-                "status": "true" if cluster_status else "false"
+                "branch": branch,
+                "path_last_pipeline": pipeline_info["pipeline_url"],
+                "name_job": name_job
             }
 
-            if cluster_is_sala_b(cluster):
-                any_cluster_sala_b = True
-                result_by_sala["sala_b"]["clusters"].append(cluster_item)
-
-                if cluster_status:
-                    any_success_sala_b = True
+            if cluster_is_sala_b(cluster_name):
+                sala_b_clusters.append(cluster_item)
+                sala_b_status_values.append(job_ok)
             else:
-                any_cluster_sala_a = True
-                result_by_sala["sala_a"]["clusters"].append(cluster_item)
+                sala_a_clusters.append(cluster_item)
+                sala_a_status_values.append(job_ok)
 
-                if cluster_status:
-                    any_success_sala_a = True
+    sala_a_status = (
+        "true"
+        if sala_a_status_values and all(sala_a_status_values)
+        else "false"
+    )
 
-    output = {
-        "sala_a": None,
-        "sala_b": None
+    sala_b_status = (
+        "true"
+        if sala_b_status_values and all(sala_b_status_values)
+        else "false"
+    )
+
+    return {
+        "sala_a_clusters": sala_a_clusters,
+        "sala_a_status": sala_a_status,
+        "sala_b_clusters": sala_b_clusters,
+        "sala_b_status": sala_b_status
     }
-
-    if any_cluster_sala_a:
-        result_by_sala["sala_a"]["excluido"] = "false"
-        result_by_sala["sala_a"]["status"] = "true" if any_success_sala_a else "false"
-        output["sala_a"] = result_by_sala["sala_a"]
-
-    if any_cluster_sala_b:
-        result_by_sala["sala_b"]["excluido"] = "false"
-        result_by_sala["sala_b"]["status"] = "true" if any_success_sala_b else "false"
-        output["sala_b"] = result_by_sala["sala_b"]
-
-    return output
 
 
 def build_datos_ejecucion():
     root_group = get_group(GROUP_ID_SEARCH)
     leaf_groups, visited_groups = find_leaf_groups(root_group)
 
-    datos_no_prod = []
-    datos_prod_sala_a = []
-    datos_prod_sala_b = []
+    prev_enviroments = []
+    main_sala_a = []
+    main_sala_b = []
 
-    total_projects = 0
-    total_config_files = 0
+    config_cicd_leidos = 0
+    proyectos_revisados = 0
 
     for group in leaf_groups:
         group_id = safe_string(group.get("id"))
-        group_name = safe_string(group.get("name"))
         group_path = safe_string(group.get("full_path"))
 
         config = load_config_cicd_for_group(group)
@@ -674,7 +591,7 @@ def build_datos_ejecucion():
             print(f"[CONFIG SIN CD LIST] {group_path}")
             continue
 
-        total_config_files += 1
+        config_cicd_leidos += 1
 
         projects = get_direct_projects(group_id)
 
@@ -685,67 +602,66 @@ def build_datos_ejecucion():
         print("====================================")
 
         for project in projects:
-            total_projects += 1
+            proyectos_revisados += 1
 
             project_id = safe_string(project.get("id"))
             project_name = safe_string(project.get("name"))
+            project_path = safe_string(project.get("path_with_namespace"))
 
             print(f"Procesando proyecto: {project_name} ({project_id})")
 
-            non_prod_item = build_non_prod_execution(
-                project,
+            releases = build_prev_releases(
                 project_id,
                 cd_entries
             )
 
-            if non_prod_item:
-                non_prod_item["grupo"] = {
-                    "id": group_id,
-                    "name": group_name,
-                    "path": group_path
-                }
-                datos_no_prod.append(non_prod_item)
+            if releases:
+                prev_enviroments.append(
+                    {
+                        "name": project_name,
+                        "path": project_path,
+                        "releases": releases
+                    }
+                )
 
-            prod_item = build_prod_execution(
-                project,
+            main_info = build_main_clusters(
                 project_id,
                 cd_entries
             )
 
-            if prod_item:
-                if prod_item.get("sala_a"):
-                    prod_item["sala_a"]["grupo"] = {
-                        "id": group_id,
-                        "name": group_name,
-                        "path": group_path
+            if main_info["sala_a_clusters"]:
+                main_sala_a.append(
+                    {
+                        "name": project_name,
+                        "path": project_path,
+                        "status": main_info["sala_a_status"],
+                        "clusters": main_info["sala_a_clusters"]
                     }
-                    datos_prod_sala_a.append(prod_item["sala_a"])
+                )
 
-                if prod_item.get("sala_b"):
-                    prod_item["sala_b"]["grupo"] = {
-                        "id": group_id,
-                        "name": group_name,
-                        "path": group_path
+            if main_info["sala_b_clusters"]:
+                main_sala_b.append(
+                    {
+                        "name": project_name,
+                        "path": project_path,
+                        "status": main_info["sala_b_status"],
+                        "clusters": main_info["sala_b_clusters"]
                     }
-                    datos_prod_sala_b.append(prod_item["sala_b"])
+                )
 
     datos_ejecucion = {
         "metadata": {
             "group_id_search": GROUP_ID_SEARCH,
             "data_project_id": DATA_PROJECT_ID,
-            "data_project_branch": DATA_PROJECT_BRANCH,
-            "config_cicd_dir": CONFIG_CICD_DIR,
-            "datos_ejecucion_dir": DATOS_EJECUCION_DIR,
-            "datos_ejecucion_file": DATOS_EJECUCION_FILE,
             "grupos_revisados": len(visited_groups),
             "grupos_hoja": len(leaf_groups),
-            "config_cicd_leidos": total_config_files,
-            "proyectos_revisados": total_projects
+            "config_cicd_leidos": config_cicd_leidos,
+            "proyectos_revisados": proyectos_revisados
         },
-        "cualquier_branch_excepto_prod": datos_no_prod,
-        "produccion": {
-            "sala_a": datos_prod_sala_a,
-            "sala_b": datos_prod_sala_b
+        "prev_enviroments": prev_enviroments,
+        "main": {
+            "sala_a": main_sala_a,
+            "sala_b": main_sala_b
         }
     }
 
@@ -753,8 +669,15 @@ def build_datos_ejecucion():
 
 
 def write_datos_ejecucion_file(datos):
-    output_dir = os.path.join(CLONE_DIR, DATOS_EJECUCION_DIR)
-    output_file = os.path.join(output_dir, DATOS_EJECUCION_FILE)
+    output_dir = os.path.join(
+        CLONE_DIR,
+        DATOS_EJECUCION_DIR
+    )
+
+    output_file = os.path.join(
+        output_dir,
+        DATOS_EJECUCION_FILE
+    )
 
     if os.path.exists(output_dir):
         shutil.rmtree(output_dir)
@@ -766,14 +689,13 @@ def write_datos_ejecucion_file(datos):
             datos,
             file,
             indent=2,
-            ensure_ascii=False,
-            sort_keys=False
+            ensure_ascii=False
         )
         file.write("\n")
 
     print("")
     print("====================================")
-    print("Archivo datos_ejecucion generado")
+    print("Archivo generado")
     print("====================================")
     print(output_file)
 
@@ -784,11 +706,25 @@ def commit_and_push_datos_ejecucion():
     print("Validando cambios datos_ejecucion")
     print("====================================")
 
-    run_command(["git", "config", "user.name", GIT_USER_NAME], cwd=CLONE_DIR)
-    run_command(["git", "config", "user.email", GIT_USER_EMAIL], cwd=CLONE_DIR)
-    run_command(["git", "config", "http.sslVerify", "false"], cwd=CLONE_DIR)
+    run_command(
+        ["git", "config", "user.name", GIT_USER_NAME],
+        cwd=CLONE_DIR
+    )
 
-    run_command(["git", "add", DATOS_EJECUCION_DIR], cwd=CLONE_DIR)
+    run_command(
+        ["git", "config", "user.email", GIT_USER_EMAIL],
+        cwd=CLONE_DIR
+    )
+
+    run_command(
+        ["git", "config", "http.sslVerify", "false"],
+        cwd=CLONE_DIR
+    )
+
+    run_command(
+        ["git", "add", DATOS_EJECUCION_DIR],
+        cwd=CLONE_DIR
+    )
 
     status = run_command(
         ["git", "status", "--porcelain", "--", DATOS_EJECUCION_DIR],
@@ -802,14 +738,12 @@ def commit_and_push_datos_ejecucion():
     print("Cambios detectados:")
     print(status.stdout.strip())
 
-    commit_message = "Actualiza datos_ejecucion [skip ci]"
-
     run_command(
         [
             "git",
             "commit",
             "-m",
-            commit_message
+            "Actualiza datos_ejecucion [skip ci]"
         ],
         cwd=CLONE_DIR
     )
@@ -824,7 +758,7 @@ def commit_and_push_datos_ejecucion():
         cwd=CLONE_DIR
     )
 
-    print("Commit de datos_ejecucion enviado correctamente.")
+    print("Commit enviado correctamente.")
     return True
 
 
@@ -850,12 +784,12 @@ def main():
 
     print("")
     print("====================================")
-    print("Resumen datos_ejecucion")
+    print("Resumen")
     print("====================================")
-    print(f"No produccion: {len(datos['cualquier_branch_excepto_prod'])}")
-    print(f"Produccion sala_a: {len(datos['produccion']['sala_a'])}")
-    print(f"Produccion sala_b: {len(datos['produccion']['sala_b'])}")
-    print(f"Proyectos revisados: {datos['metadata']['proyectos_revisados']}")
+    print(f"prev_enviroments: {len(datos['prev_enviroments'])}")
+    print(f"main.sala_a: {len(datos['main']['sala_a'])}")
+    print(f"main.sala_b: {len(datos['main']['sala_b'])}")
+    print(f"proyectos_revisados: {datos['metadata']['proyectos_revisados']}")
 
     commit_and_push_datos_ejecucion()
 

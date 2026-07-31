@@ -1,0 +1,70 @@
+{
+  "metadata": {
+    "group_id_search": "480",
+    "data_project_id": "7126",
+    "grupos_revisados": 6,
+    "grupos_hoja": 5,
+    "config_cicd_leidos": 2,
+    "proyectos_revisados": 9
+  },
+  "prev_enviroments": [
+    {
+      "name": "rgo31-calculadoraclv-pyme",
+      "path": "desarrollo/desarrollo-y-servicios/desarrollo-multicanalidad/ap0162-mca/mca-analitica/rgo31-calculadoraclv-pyme",
+      "releases": [
+        {
+          "environment": "laboratorio",
+          "branch": "ft-",
+          "path_last_pipeline":""
+        },
+        {
+          "environment": "desarrollo",
+          "branch": "dev",
+          "path_last_pipeline":""
+        },
+        {
+          "environment": "pruebas",
+          "branch": "qa",
+          "path_last_pipeline":""
+        },
+        {
+          "environment": "preproduccion",
+          "branch": "pre",
+          "path_last_pipeline":""
+        }
+      ]
+    }
+  ],
+  "main": {
+    "sala_a": [
+      {
+        "name": "rgo31-calculadoraclv-pyme",
+        "path": "desarrollo/desarrollo-y-servicios/desarrollo-multicanalidad/ap0162-mca/mca-analitica/rgo31-calculadoraclv-pyme",
+        "status": "false",
+        "clusters": [
+          {
+            "name": "prd-4",
+            "branch": "main",
+            "path_last_pipeline":"",
+            "name_job":"deploy-prd-4"
+          }
+        ]
+      }
+    ],
+    "sala_b": [
+      {
+        "name": "rgo31-calculadoraclv-pyme",
+        "path": "desarrollo/desarrollo-y-servicios/desarrollo-multicanalidad/ap0162-mca/mca-analitica/rgo31-calculadoraclv-pyme",
+        "status": "false",
+        "clusters": [
+          {
+            "name": "prdsb-4",
+            "branch": "main",
+            "path_last_pipeline":"",
+            "name_job":"deploy-prdsb-4"
+          }
+        ]
+      }
+    ]
+  }
+}
