@@ -651,6 +651,7 @@ def build_datos_ejecucion():
                     {
                         "name": project_name,
                         "path": project_path,
+                        "id": project_id_json,
                         "status": main_info["sala_a_status"],
                         "clusters": main_info["sala_a_clusters"]
                     }
@@ -661,6 +662,7 @@ def build_datos_ejecucion():
                     {
                         "name": project_name,
                         "path": project_path,
+                        "id": project_id_json,
                         "status": main_info["sala_b_status"],
                         "clusters": main_info["sala_b_clusters"]
                     }
