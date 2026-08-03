@@ -1,6 +1,7 @@
 stages:
   - sync_config
   - build_datos_ejecucion
+  - ejecucion_prev
 
 variables:
   GROUP_ID_SEARCH: "480"
@@ -40,3 +41,28 @@ build-datos-ejecucion:
     - python3 --version
     - git --version
     - python3 scripts/build_datos_ejecucion.py
+    
+ejecucion-ambientes-prev:
+  stage: ejecucion_prev
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
+
+  needs:
+    - job: build-datos-ejecucion
+
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      when: on_success
+    - when: never
+
+  variables:
+    DATA_PROJECT_ID: "7126"
+    DATA_PROJECT_BRANCH: "main"
+    DATOS_EJECUCION_DIR: "datos_ejecucion"
+    DATOS_EJECUCION_FILE: "datos_ejecucion.json"
+    GIT_SSL_NO_VERIFY: "true"
+
+  script:
+    - python3 --version
+    - git --version
+    - python3 scripts/ejecucion_ambientes_prev.py
