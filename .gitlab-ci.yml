@@ -42,7 +42,7 @@ build-datos-ejecucion:
     - git --version
     - python3 scripts/build_datos_ejecucion.py
     
-ejecucion-ambientes-prev:
+ejecucion-ambientes-prevs:
   stage: ejecucion_prev
   image:
     name: quay.ocp.banorte.com/base/helm:git
