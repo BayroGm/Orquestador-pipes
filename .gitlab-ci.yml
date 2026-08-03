@@ -41,8 +41,8 @@ build-datos-ejecucion:
     - python3 --version
     - git --version
     - python3 scripts/build_datos_ejecucion.py
-    
-ejecucion-ambientes-prevs:
+
+ejecucion-ambientes-prev:
   stage: ejecucion_prev
   image:
     name: quay.ocp.banorte.com/base/helm:git
@@ -51,7 +51,7 @@ ejecucion-ambientes-prevs:
     - job: build-datos-ejecucion
 
   rules:
-    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_COMMIT_BRANCH != "main"'
       when: on_success
     - when: never
 
