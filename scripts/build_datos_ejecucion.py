@@ -570,6 +570,8 @@ def build_datos_ejecucion():
     leaf_groups, visited_groups = find_leaf_groups(root_group)
 
     prev_enviroments = []
+
+    main_projects = []
     main_sala_a = []
     main_sala_b = []
 
@@ -604,11 +606,25 @@ def build_datos_ejecucion():
         for project in projects:
             proyectos_revisados += 1
 
-            project_id = safe_string(project.get("id"))
+            project_id_raw = project.get("id")
+            project_id = safe_string(project_id_raw)
             project_name = safe_string(project.get("name"))
             project_path = safe_string(project.get("path_with_namespace"))
 
             print(f"Procesando proyecto: {project_name} ({project_id})")
+
+            try:
+                project_id_json = int(project_id)
+            except ValueError:
+                project_id_json = project_id
+
+            main_projects.append(
+                {
+                    "name": project_name,
+                    "path": project_path,
+                    "id": project_id_json
+                }
+            )
 
             releases = build_prev_releases(
                 project_id,
@@ -660,13 +676,13 @@ def build_datos_ejecucion():
         },
         "prev_enviroments": prev_enviroments,
         "main": {
+            "projects": main_projects,
             "sala_a": main_sala_a,
             "sala_b": main_sala_b
         }
     }
 
     return datos_ejecucion
-
 
 def write_datos_ejecucion_file(datos):
     output_dir = os.path.join(
@@ -787,6 +803,7 @@ def main():
     print("Resumen")
     print("====================================")
     print(f"prev_enviroments: {len(datos['prev_enviroments'])}")
+    print(f"main.projects: {len(datos['main']['projects'])}")
     print(f"main.sala_a: {len(datos['main']['sala_a'])}")
     print(f"main.sala_b: {len(datos['main']['sala_b'])}")
     print(f"proyectos_revisados: {datos['metadata']['proyectos_revisados']}")
