@@ -635,6 +635,7 @@ def build_datos_ejecucion():
                 prev_enviroments.append(
                     {
                         "name": project_name,
+                        "id": project_id_json,
                         "path": project_path,
                         "releases": releases
                     }
