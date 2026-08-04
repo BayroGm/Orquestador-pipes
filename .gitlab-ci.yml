@@ -99,7 +99,7 @@ report-creates:
   
 rerun-pendings:
     stage: run
-
+    when: manual
     image:
       name: quay.ocp.banorte.com/base/helm:git
 
