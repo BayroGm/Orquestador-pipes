@@ -362,16 +362,10 @@ def commit_and_push():
         ],
         cwd=CLONE_DIR
     )
+    datos_file = os.path.join(DATOS_EJECUCION_DIR,DATOS_EJECUCION_FILE)
 
-    run_command(
-        [
-            "git",
-            "add",
-            DATOS_EJECUCION_FILE,
-            PENDIENTES_FILE
-        ],
-        cwd=CLONE_DIR
-    )
+    files_to_add = [datos_file,PENDIENTES_FILE]
+    run_command(["git", "add"] + files_to_add,cwd=CLONE_DIR)
 
     status = subprocess.run(
         [
