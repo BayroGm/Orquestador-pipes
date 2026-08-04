@@ -27,11 +27,7 @@ GIT_USER_NAME = os.getenv("GIT_USER_NAME", "GitLab CI Bot").strip()
 GIT_USER_EMAIL = os.getenv("GIT_USER_EMAIL", "gitlab-ci@banorte.com").strip()
 
 CLONE_DIR = os.getenv("DATOS_ORQUESTADOR_CLONE_DIR", "_datos_orquestador_reporte_prev").strip()
-success_count = 0
 
-pending_count = 0
-
-failed_count = 0
 
 def fail(message):
     print(f"ERROR: {message}")
@@ -229,30 +225,7 @@ def load_datos_ejecucion():
 
 def pipeline_was_created(path_last_pipeline):
     return bool(safe_string(path_last_pipeline))
-def get_status_emoji(status):
 
-    status = safe_string(status).lower()
-
-    if status == "success":
-        return "🟢"
-
-    if status in [
-        "pending",
-        "running",
-        "created",
-        "preparing",
-        "waiting_for_resource"
-    ]:
-        return "🟡"
-
-    if status in [
-        "failed",
-        "canceled",
-        "cancelled"
-    ]:
-        return "🔴"
-
-    return "⚪"
 
 def build_report_content(data):
     metadata = data.get("metadata", {})
@@ -287,10 +260,7 @@ def build_report_content(data):
             environment = safe_string(release.get("environment"))
             branch = safe_string(release.get("branch"))
             path_last_pipeline = safe_string(release.get("path_last_pipeline"))
-            pipeline_status = safe_string(
-            release.get("status")
-            )
-            emoji = get_status_emoji(pipeline_status)
+
             row = {
                 "project_id": project_id,
                 "project_name": project_name,
@@ -313,9 +283,6 @@ def build_report_content(data):
 
     lines.append("=====================================")
     lines.append("REPORTE EJECUCION AMBIENTES PREVIOS")
-    lines.append(f"🟢 Successful : {success_count}")
-    lines.append(f"🟡 Pending    : {pending_count}")
-    lines.append(f"🔴 Failed     : {failed_count}")
     lines.append("=====================================")
     lines.append("")
     lines.append(f"Fecha generacion        : {now}")
@@ -399,30 +366,8 @@ def build_report_content(data):
             path_last_pipeline = safe_string(release.get("path_last_pipeline"))
 
             status = "CREADO" if path_last_pipeline else "NO CREADO"
-            pipeline_status = safe_string(
-            release.get("status")
-            ).lower()
 
-            if pipeline_status == "success":
-                success_count += 1
-
-            elif pipeline_status in [
-                "pending",
-                "running",
-                "created"
-            ]:
-                pending_count += 1
-
-            elif pipeline_status == "failed":
-                failed_count += 1
-
-            lines.append(
-                f"  Status   : {emoji} {pipeline_status.upper()}"
-            )
-
-            lines.append(
-                f"  Ambiente : {environment}"
-            )
+            lines.append(f"  Ambiente : {environment}")
             lines.append(f"  Branch   : {branch}")
             lines.append(f"  Status   : {status}")
             lines.append(f"  Pipeline : {path_last_pipeline}")
