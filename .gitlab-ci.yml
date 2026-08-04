@@ -1,10 +1,9 @@
 stages:
-  - sync_config
-  - build_datos_ejecucion
-  - ejecucion_prev
-  - reporte_prev
-  - reejecutar_pendientes
-  - validar_status
+  - build
+  - run
+  - reports
+
+
 variables:
   GROUP_ID_SEARCH: "480"
   GROUP_VARIABLE_NAME: "CONFIG_CICD"
@@ -21,8 +20,8 @@ variables:
 
   GIT_SSL_NO_VERIFY: "true"
 
-sync-config-cicd-to-datos-orquestador:
-  stage: sync_config
+sync-config:
+  stage: build
   image:
     name: quay.ocp.banorte.com/base/helm:git
 
@@ -31,26 +30,26 @@ sync-config-cicd-to-datos-orquestador:
     - git --version
     - python3 scripts/find_leaf_projects.py
 
-build-datos-ejecucion:
-  stage: build_datos_ejecucion
+build:
+  stage: build
   image:
     name: quay.ocp.banorte.com/base/helm:git
 
   needs:
-    - job: sync-config-cicd-to-datos-orquestador
+    - job: sync-config
 
   script:
     - python3 --version
     - git --version
     - python3 scripts/build_datos_ejecucion.py
 
-ejecucion-ambientes-prev:
-  stage: ejecucion_prev
+run-prev-enviroments:
+  stage: run
   image:
     name: quay.ocp.banorte.com/base/helm:git
 
   needs:
-    - job: build-datos-ejecucion
+    - job: build
 
   rules:
     - if: '$CI_COMMIT_BRANCH != "main"'
@@ -71,14 +70,14 @@ ejecucion-ambientes-prev:
     - git --version
     - python3 scripts/ejecucion_ambientes_prev.py
 
-reporte-ejecucion-ambientes-prev:
-  stage: reporte_prev
+report-creates:
+  stage: reports
 
   image:
     name: quay.ocp.banorte.com/base/helm:git
 
   needs:
-    - job: ejecucion-ambientes-prev
+    - job: run-prev-enviroments
 
   rules:
     - if: '$CI_COMMIT_BRANCH != "main"'
@@ -98,14 +97,14 @@ reporte-ejecucion-ambientes-prev:
     - git --version
     - python3 scripts/reporte_ejecucion_ambientes_prev.py
   
-reejecutar-pipelines-pendientes:
-    stage: reejecutar_pendientes
+rerun-pendings:
+    stage: run
 
     image:
       name: quay.ocp.banorte.com/base/helm:git
 
     needs:
-      - job: ejecucion-ambientes-prev
+      - job: run-prev-enviroments
 
     rules:
       - if: '$CI_COMMIT_BRANCH != "main"'
@@ -128,14 +127,14 @@ reejecutar-pipelines-pendientes:
       - git --version
       - python3 scripts/reejecutar_pipelines_pendientes.py
 
-validar-status-pipelines:
-  stage: validar_status
+repots-status:
+  stage: reports
 
   image:
     name: quay.ocp.banorte.com/base/helm:git
 
   needs:
-    - job: reejecutar-pipelines-pendientes
+    - job: run-prev-enviroments
 
   rules:
     - if: '$CI_COMMIT_BRANCH != "main"'
