@@ -52,7 +52,7 @@ ejecucion-ambientes-prev:
     - job: build-datos-ejecucion
 
   rules:
-    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_COMMIT_BRANCH != "main"'
       when: on_success
     - when: never
 
