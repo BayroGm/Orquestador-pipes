@@ -253,13 +253,25 @@ def trigger_project_pipeline(project_id, branch_name):
         print(f"No se pudo ejecutar pipeline proyecto={project_id} branch={branch_name}")
         return ""
 
-    pipeline_url = safe_string(response.get("web_url"))
-    pipeline_id = safe_string(response.get("id"))
-    pipeline_status = safe_string(response.get("status"))
+    pipeline_url = safe_string(
+    response.get("web_url")
+    )
 
+    pipeline_id = safe_string(
+        response.get("id")
+    )
+
+    pipeline_status = safe_string(
+        response.get("status")
+    )
     print(f"Pipeline creado id={pipeline_id} status={pipeline_status} url={pipeline_url}")
+    return {
+        "pipeline_url": pipeline_url,
+        "pipeline_id": pipeline_id,
+        "status": pipeline_status
+    }
 
-    return pipeline_url
+   
 
 
 def run_command(command, cwd=None, allow_error=False):
@@ -379,11 +391,19 @@ def is_ft_pattern(branch_name):
     return branch_name.endswith("-")
 
 
-def build_release_entry(environment, branch, path_last_pipeline):
+def build_release_entry(
+    environment,
+    branch,
+    path_last_pipeline,
+    pipeline_id="",
+    status=""
+):
     return {
         "environment": safe_string(environment),
         "branch": safe_string(branch),
-        "path_last_pipeline": safe_string(path_last_pipeline)
+        "path_last_pipeline": safe_string(path_last_pipeline),
+        "pipeline_id": safe_string(pipeline_id),
+        "status": safe_string(status)
     }
 
 
@@ -457,7 +477,7 @@ def ejecutar_prev_enviroments(data):
                 ft_branches_encontradas += len(ft_branches)
 
                 for ft_branch in ft_branches:
-                    pipeline_url = trigger_project_pipeline(
+                    pipeline_info = trigger_project_pipeline(
                         project_id,
                         ft_branch
                     )
@@ -468,8 +488,10 @@ def ejecutar_prev_enviroments(data):
                     new_releases.append(
                         build_release_entry(
                             environment,
-                            ft_branch,
-                            pipeline_url
+                            branch,
+                            pipeline_info["pipeline_url"],
+                            pipeline_info["pipeline_id"],
+                            pipeline_info["status"]
                         )
                     )
 
