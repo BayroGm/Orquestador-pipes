@@ -9,16 +9,21 @@ import subprocess
 import urllib.parse
 import urllib.request
 import urllib.error
+from datetime import datetime
 
 
 ACCESS_TOKEN = os.getenv("ACCESS_TOKEN", "").strip()
 CI_API_V4_URL = os.getenv("CI_API_V4_URL", "").strip().rstrip("/")
+
+GROUP_ID_SEARCH = os.getenv("GROUP_ID_SEARCH", "").strip()
 
 DATA_PROJECT_ID = os.getenv("DATA_PROJECT_ID", "7126").strip()
 DATA_PROJECT_BRANCH = os.getenv("DATA_PROJECT_BRANCH", "main").strip()
 
 DATOS_EJECUCION_DIR = os.getenv("DATOS_EJECUCION_DIR", "datos_ejecucion").strip()
 DATOS_EJECUCION_FILE = os.getenv("DATOS_EJECUCION_FILE", "datos_ejecucion.json").strip()
+
+PENDIENTES_FILE = os.getenv("PENDIENTES_FILE", "ejecuciones_pendientes.json").strip()
 
 GIT_USER_NAME = os.getenv("GIT_USER_NAME", "GitLab CI Bot").strip()
 GIT_USER_EMAIL = os.getenv("GIT_USER_EMAIL", "gitlab-ci@banorte.com").strip()
@@ -42,6 +47,9 @@ def validate_env():
 
     if not CI_API_V4_URL:
         fail("Falta CI_API_V4_URL")
+
+    if not GROUP_ID_SEARCH:
+        fail("Falta GROUP_ID_SEARCH")
 
     if not DATA_PROJECT_ID:
         fail("Falta DATA_PROJECT_ID")
@@ -79,6 +87,36 @@ def build_url(path, params=None):
     return url
 
 
+def parse_gitlab_error(raw_error):
+    raw_error = safe_string(raw_error)
+
+    if not raw_error:
+        return "Error desconocido al crear pipeline"
+
+    try:
+        data = json.loads(raw_error)
+    except Exception:
+        return raw_error
+
+    message = data.get("message")
+
+    if isinstance(message, str):
+        return message
+
+    if isinstance(message, dict):
+        parts = []
+
+        for key, value in message.items():
+            if isinstance(value, list):
+                parts.append(f"{key}: {', '.join([safe_string(v) for v in value])}")
+            else:
+                parts.append(f"{key}: {safe_string(value)}")
+
+        return " | ".join(parts)
+
+    return raw_error
+
+
 def gitlab_request(method, path, params=None, data=None, allow_error=False):
     url = build_url(path, params)
 
@@ -113,6 +151,7 @@ def gitlab_request(method, path, params=None, data=None, allow_error=False):
 
     except urllib.error.HTTPError as error:
         raw_error = error.read().decode("utf-8", errors="replace")
+        motivo = parse_gitlab_error(raw_error)
 
         print("")
         print("ERROR HTTP GitLab")
@@ -122,30 +161,49 @@ def gitlab_request(method, path, params=None, data=None, allow_error=False):
         print(raw_error)
 
         if allow_error:
-            return None
+            return {
+                "_error": True,
+                "status_code": error.code,
+                "motivo": motivo,
+                "raw_error": raw_error
+            }
 
         sys.exit(1)
 
     except urllib.error.URLError as error:
+        motivo = safe_string(error)
+
         print("")
         print("ERROR conexion GitLab")
         print(f"METHOD: {method}")
         print(f"URL: {url}")
-        print(str(error))
+        print(motivo)
 
         if allow_error:
-            return None
+            return {
+                "_error": True,
+                "status_code": "",
+                "motivo": motivo,
+                "raw_error": motivo
+            }
 
         sys.exit(1)
 
     except json.JSONDecodeError:
+        motivo = "GitLab no regreso JSON valido"
+
         print("")
-        print("ERROR: GitLab no regreso JSON valido")
+        print(f"ERROR: {motivo}")
         print(f"METHOD: {method}")
         print(f"URL: {url}")
 
         if allow_error:
-            return None
+            return {
+                "_error": True,
+                "status_code": "",
+                "motivo": motivo,
+                "raw_error": motivo
+            }
 
         sys.exit(1)
 
@@ -196,6 +254,13 @@ def gitlab_get_all_pages(path, extra_params=None):
     return items
 
 
+def get_group(group_id):
+    return gitlab_get(
+        f"groups/{encode_gitlab_id(group_id)}",
+        allow_error=True
+    )
+
+
 def get_project(project_id):
     return gitlab_get(
         f"projects/{encode_gitlab_id(project_id)}"
@@ -222,9 +287,7 @@ def get_ft_branches(project_id, prefix):
         if branch_name.startswith(prefix):
             result.append(branch_name)
 
-    result = sorted(set(result))
-
-    return result
+    return sorted(set(result))
 
 
 def trigger_project_pipeline(project_id, branch_name):
@@ -232,12 +295,22 @@ def trigger_project_pipeline(project_id, branch_name):
     branch_name = safe_string(branch_name)
 
     if not project_id:
-        print("Proyecto sin ID, se omite.")
-        return ""
+        return {
+            "created": False,
+            "pipeline_url": "",
+            "pipeline_id": "",
+            "status": "failed",
+            "motivo": "Proyecto sin ID"
+        }
 
     if not branch_name:
-        print(f"Proyecto {project_id} sin branch, se omite.")
-        return ""
+        return {
+            "created": False,
+            "pipeline_url": "",
+            "pipeline_id": "",
+            "status": "failed",
+            "motivo": "Branch vacio"
+        }
 
     print(f"Ejecutando pipeline proyecto={project_id} branch={branch_name}")
 
@@ -249,29 +322,36 @@ def trigger_project_pipeline(project_id, branch_name):
         allow_error=True
     )
 
-    if not response:
+    if not response or response.get("_error"):
+        motivo = "No se pudo crear pipeline"
+
+        if isinstance(response, dict):
+            motivo = safe_string(response.get("motivo")) or motivo
+
         print(f"No se pudo ejecutar pipeline proyecto={project_id} branch={branch_name}")
-        return ""
+        print(f"Motivo: {motivo}")
 
-    pipeline_url = safe_string(
-    response.get("web_url")
-    )
+        return {
+            "created": False,
+            "pipeline_url": "",
+            "pipeline_id": "",
+            "status": "failed",
+            "motivo": motivo
+        }
 
-    pipeline_id = safe_string(
-        response.get("id")
-    )
+    pipeline_url = safe_string(response.get("web_url"))
+    pipeline_id = safe_string(response.get("id"))
+    pipeline_status = safe_string(response.get("status"))
 
-    pipeline_status = safe_string(
-        response.get("status")
-    )
     print(f"Pipeline creado id={pipeline_id} status={pipeline_status} url={pipeline_url}")
+
     return {
+        "created": True,
         "pipeline_url": pipeline_url,
         "pipeline_id": pipeline_id,
-        "status": pipeline_status
+        "status": pipeline_status,
+        "motivo": ""
     }
-
-   
 
 
 def run_command(command, cwd=None, allow_error=False):
@@ -358,6 +438,13 @@ def get_datos_ejecucion_path():
     )
 
 
+def get_pendientes_path():
+    return os.path.join(
+        CLONE_DIR,
+        PENDIENTES_FILE
+    )
+
+
 def load_datos_ejecucion():
     file_path = get_datos_ejecucion_path()
 
@@ -385,25 +472,62 @@ def save_datos_ejecucion(data):
     print(file_path)
 
 
+def get_project_name_from_group():
+    response = get_group(GROUP_ID_SEARCH)
+
+    if isinstance(response, dict) and not response.get("_error"):
+        group_name = safe_string(response.get("name"))
+
+        if group_name:
+            return group_name
+
+    return GROUP_ID_SEARCH
+
+
+def save_ejecuciones_pendientes(pendientes):
+    pendientes_path = get_pendientes_path()
+
+    payload = {
+        "proyecto": get_project_name_from_group(),
+        "fecha": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "pipelines_pendientes_ambiente_prev": pendientes,
+        "pipelines_pendientes_ambiente_prod": []
+    }
+
+    with open(pendientes_path, "w", encoding="utf-8") as file:
+        json.dump(
+            payload,
+            file,
+            indent=2,
+            ensure_ascii=False
+        )
+        file.write("\n")
+
+    print("")
+    print("ejecuciones_pendientes actualizado:")
+    print(pendientes_path)
+
+
 def is_ft_pattern(branch_name):
     branch_name = safe_string(branch_name)
 
     return branch_name.endswith("-")
 
 
-def build_release_entry(
-    environment,
-    branch,
-    path_last_pipeline,
-    pipeline_id="",
-    status=""
-):
+def build_release_entry(environment, branch, path_last_pipeline):
     return {
         "environment": safe_string(environment),
         "branch": safe_string(branch),
-        "path_last_pipeline": safe_string(path_last_pipeline),
-        "pipeline_id": safe_string(pipeline_id),
-        "status": safe_string(status)
+        "path_last_pipeline": safe_string(path_last_pipeline)
+    }
+
+
+def build_pending_entry(project_id, pipeline_url, status, motivo):
+    return {
+        "id": safe_string(project_id),
+        "path_pipeline": safe_string(pipeline_url),
+        "status": safe_string(status),
+        "motivo": safe_string(motivo)
     }
 
 
@@ -417,6 +541,8 @@ def ejecutar_prev_enviroments(data):
     releases_procesados = 0
     pipelines_ejecutados = 0
     ft_branches_encontradas = 0
+
+    pendientes = []
 
     for project_item in prev_enviroments:
         project_id = safe_string(project_item.get("id"))
@@ -445,7 +571,19 @@ def ejecutar_prev_enviroments(data):
             branch = safe_string(release.get("branch"))
 
             if not branch:
-                print(f"Release sin branch en proyecto {project_name}, se conserva vacio.")
+                motivo = f"Release sin branch para ambiente {environment}"
+
+                print(motivo)
+
+                pendientes.append(
+                    build_pending_entry(
+                        project_id,
+                        "",
+                        "failed",
+                        motivo
+                    )
+                )
+
                 new_releases.append(
                     build_release_entry(
                         environment,
@@ -462,7 +600,18 @@ def ejecutar_prev_enviroments(data):
                 ft_branches = get_ft_branches(project_id, branch)
 
                 if not ft_branches:
-                    print(f"No se encontraron ramas que empiecen con {branch} en {project_name}")
+                    motivo = f"No se encontraron ramas que empiecen con {branch}"
+
+                    print(f"{motivo} en {project_name}")
+
+                    pendientes.append(
+                        build_pending_entry(
+                            project_id,
+                            "",
+                            "failed",
+                            motivo
+                        )
+                    )
 
                     new_releases.append(
                         build_release_entry(
@@ -482,34 +631,50 @@ def ejecutar_prev_enviroments(data):
                         ft_branch
                     )
 
-                    if pipeline_url:
+                    if pipeline_info["created"]:
                         pipelines_ejecutados += 1
+                    else:
+                        pendientes.append(
+                            build_pending_entry(
+                                project_id,
+                                pipeline_info["pipeline_url"],
+                                pipeline_info["status"],
+                                f"{ft_branch}: {pipeline_info['motivo']}"
+                            )
+                        )
 
                     new_releases.append(
                         build_release_entry(
                             environment,
-                            branch,
-                            pipeline_info["pipeline_url"],
-                            pipeline_info["pipeline_id"],
-                            pipeline_info["status"]
+                            ft_branch,
+                            pipeline_info["pipeline_url"]
                         )
                     )
 
                 continue
 
-            pipeline_url = trigger_project_pipeline(
+            pipeline_info = trigger_project_pipeline(
                 project_id,
                 branch
             )
 
-            if pipeline_url:
+            if pipeline_info["created"]:
                 pipelines_ejecutados += 1
+            else:
+                pendientes.append(
+                    build_pending_entry(
+                        project_id,
+                        pipeline_info["pipeline_url"],
+                        pipeline_info["status"],
+                        f"{branch}: {pipeline_info['motivo']}"
+                    )
+                )
 
             new_releases.append(
                 build_release_entry(
                     environment,
                     branch,
-                    pipeline_url
+                    pipeline_info["pipeline_url"]
                 )
             )
 
@@ -522,7 +687,8 @@ def ejecutar_prev_enviroments(data):
             "proyectos_procesados": proyectos_procesados,
             "releases_procesados": releases_procesados,
             "pipelines_ejecutados": pipelines_ejecutados,
-            "ft_branches_encontradas": ft_branches_encontradas
+            "ft_branches_encontradas": ft_branches_encontradas,
+            "pipelines_pendientes": len(pendientes)
         }
 
         data["metadata"] = metadata
@@ -535,14 +701,15 @@ def ejecutar_prev_enviroments(data):
     print(f"Releases procesados: {releases_procesados}")
     print(f"FT branches encontradas: {ft_branches_encontradas}")
     print(f"Pipelines ejecutados: {pipelines_ejecutados}")
+    print(f"Pipelines pendientes: {len(pendientes)}")
 
-    return data
+    return data, pendientes
 
 
 def commit_and_push():
     print("")
     print("====================================")
-    print("Validando cambios datos_ejecucion")
+    print("Validando cambios")
     print("====================================")
 
     run_command(
@@ -560,8 +727,13 @@ def commit_and_push():
         cwd=CLONE_DIR
     )
 
+    files_to_add = [
+        os.path.join(DATOS_EJECUCION_DIR, DATOS_EJECUCION_FILE),
+        PENDIENTES_FILE
+    ]
+
     run_command(
-        ["git", "add", os.path.join(DATOS_EJECUCION_DIR, DATOS_EJECUCION_FILE)],
+        ["git", "add"] + files_to_add,
         cwd=CLONE_DIR
     )
 
@@ -570,14 +742,13 @@ def commit_and_push():
             "git",
             "status",
             "--porcelain",
-            "--",
-            os.path.join(DATOS_EJECUCION_DIR, DATOS_EJECUCION_FILE)
-        ],
+            "--"
+        ] + files_to_add,
         cwd=CLONE_DIR
     )
 
     if not status.stdout.strip():
-        print("No hay cambios en datos_ejecucion. No se genera commit.")
+        print("No hay cambios. No se genera commit.")
         return False
 
     print("Cambios detectados:")
@@ -614,18 +785,22 @@ def main():
     print("Ejecucion ambientes previos")
     print("====================================")
     print(f"CI_API_V4_URL={CI_API_V4_URL}")
+    print(f"GROUP_ID_SEARCH={GROUP_ID_SEARCH}")
     print(f"DATA_PROJECT_ID={DATA_PROJECT_ID}")
     print(f"DATA_PROJECT_BRANCH={DATA_PROJECT_BRANCH}")
     print(f"DATOS_EJECUCION_DIR={DATOS_EJECUCION_DIR}")
     print(f"DATOS_EJECUCION_FILE={DATOS_EJECUCION_FILE}")
+    print(f"PENDIENTES_FILE={PENDIENTES_FILE}")
 
     clone_datos_orquestador()
 
     data = load_datos_ejecucion()
 
-    data = ejecutar_prev_enviroments(data)
+    data, pendientes = ejecutar_prev_enviroments(data)
 
     save_datos_ejecucion(data)
+
+    save_ejecuciones_pendientes(pendientes)
 
     commit_and_push()
 

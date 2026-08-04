@@ -52,15 +52,17 @@ ejecucion-ambientes-prev:
     - job: build-datos-ejecucion
 
   rules:
-    - if: '$CI_COMMIT_BRANCH != "main"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
       when: on_success
     - when: never
 
   variables:
+    GROUP_ID_SEARCH: "480"
     DATA_PROJECT_ID: "7126"
     DATA_PROJECT_BRANCH: "main"
     DATOS_EJECUCION_DIR: "datos_ejecucion"
     DATOS_EJECUCION_FILE: "datos_ejecucion.json"
+    PENDIENTES_FILE: "ejecuciones_pendientes.json"
     GIT_SSL_NO_VERIFY: "true"
 
   script:
@@ -94,3 +96,4 @@ reporte-ejecucion-ambientes-prev:
     - python3 --version
     - git --version
     - python3 scripts/reporte_ejecucion_ambientes_prev.py
+  
