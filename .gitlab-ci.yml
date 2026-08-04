@@ -72,7 +72,7 @@ run-prev-enviroments:
 
 report-creates:
   stage: reports
-
+  when: manual
   image:
     name: quay.ocp.banorte.com/base/helm:git
 
@@ -127,9 +127,9 @@ rerun-pendings:
       - git --version
       - python3 scripts/reejecutar_pipelines_pendientes.py
 
-repots-status:
+reports-status:
   stage: reports
-
+  when: manual
   image:
     name: quay.ocp.banorte.com/base/helm:git
 
