@@ -579,7 +579,7 @@ def ejecutar_prev_enviroments(data):
                 pendientes.append(
                     build_pending_entry(
                         project_id,
-                        branch,
+                        "",
                         "",
                         "failed",
                         motivo
@@ -593,12 +593,14 @@ def ejecutar_prev_enviroments(data):
                         ""
                     )
                 )
+
                 continue
 
             releases_procesados += 1
 
             if is_ft_pattern(branch):
                 print(f"Branch patron detectado: {branch}")
+
                 ft_branches = get_ft_branches(project_id, branch)
 
                 if not ft_branches:
@@ -609,7 +611,7 @@ def ejecutar_prev_enviroments(data):
                     pendientes.append(
                         build_pending_entry(
                             project_id,
-                            "",
+                            branch,
                             "",
                             "failed",
                             motivo
@@ -640,10 +642,10 @@ def ejecutar_prev_enviroments(data):
                         pendientes.append(
                             build_pending_entry(
                                 project_id,
-                                branch,
+                                ft_branch,
                                 pipeline_info["pipeline_url"],
                                 pipeline_info["status"],
-                                f"{ft_branch}: {pipeline_info['motivo']}"
+                                pipeline_info["motivo"]
                             )
                         )
 
@@ -668,10 +670,10 @@ def ejecutar_prev_enviroments(data):
                 pendientes.append(
                     build_pending_entry(
                         project_id,
-                        ft_branch,
+                        branch,
                         pipeline_info["pipeline_url"],
                         pipeline_info["status"],
-                        f"{branch}: {pipeline_info['motivo']}"
+                        pipeline_info["motivo"]
                     )
                 )
 
@@ -709,7 +711,6 @@ def ejecutar_prev_enviroments(data):
     print(f"Pipelines pendientes: {len(pendientes)}")
 
     return data, pendientes
-
 
 def commit_and_push():
     print("")
