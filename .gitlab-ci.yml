@@ -3,7 +3,7 @@ stages:
   - build_datos_ejecucion
   - ejecucion_prev
   - reporte_prev
-
+  - reejecutar_pendientes
 variables:
   GROUP_ID_SEARCH: "480"
   GROUP_VARIABLE_NAME: "CONFIG_CICD"
@@ -98,7 +98,7 @@ reporte-ejecucion-ambientes-prev:
     - python3 scripts/reporte_ejecucion_ambientes_prev.py
   
   reejecutar-pipelines-pendientes:
-  stage: reporte_prev
+  stage: reejecutar_pendientes
 
   image:
     name: quay.ocp.banorte.com/base/helm:git
@@ -107,7 +107,7 @@ reporte-ejecucion-ambientes-prev:
     - job: ejecucion-ambientes-prev
 
   rules:
-    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_COMMIT_BRANCH != "main"'
       when: on_success
     - when: never
 
