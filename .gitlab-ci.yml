@@ -97,33 +97,33 @@ reporte-ejecucion-ambientes-prev:
     - git --version
     - python3 scripts/reporte_ejecucion_ambientes_prev.py
   
-  reejecutar-pipelines-pendientes:
-  stage: reejecutar_pendientes
+reejecutar-pipelines-pendientes:
+    stage: reejecutar_pendientes
 
-  image:
-    name: quay.ocp.banorte.com/base/helm:git
+    image:
+      name: quay.ocp.banorte.com/base/helm:git
 
-  needs:
-    - job: ejecucion-ambientes-prev
+    needs:
+      - job: ejecucion-ambientes-prev
 
-  rules:
-    - if: '$CI_COMMIT_BRANCH != "main"'
-      when: on_success
-    - when: never
+    rules:
+      - if: '$CI_COMMIT_BRANCH != "main"'
+        when: on_success
+      - when: never
 
-  variables:
-    DATA_PROJECT_ID: "7126"
-    DATA_PROJECT_BRANCH: "main"
+    variables:
+      DATA_PROJECT_ID: "7126"
+      DATA_PROJECT_BRANCH: "main"
 
-    DATOS_EJECUCION_DIR: "datos_ejecucion"
-    DATOS_EJECUCION_FILE: "datos_ejecucion.json"
+      DATOS_EJECUCION_DIR: "datos_ejecucion"
+      DATOS_EJECUCION_FILE: "datos_ejecucion.json"
 
-    PENDIENTES_FILE: "ejecuciones_pendientes.json"
+      PENDIENTES_FILE: "ejecuciones_pendientes.json"
 
-    GIT_SSL_NO_VERIFY: "true"
+      GIT_SSL_NO_VERIFY: "true"
 
-  script:
-    - python3 --version
-    - git --version
-    - python3 scripts/reejecutar_pipelines_pendientes.py
+    script:
+      - python3 --version
+      - git --version
+      - python3 scripts/reejecutar_pipelines_pendientes.py
 
