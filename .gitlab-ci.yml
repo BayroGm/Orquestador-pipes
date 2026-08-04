@@ -4,6 +4,7 @@ stages:
   - ejecucion_prev
   - reporte_prev
   - reejecutar_pendientes
+  - validar_status
 variables:
   GROUP_ID_SEARCH: "480"
   GROUP_VARIABLE_NAME: "CONFIG_CICD"
@@ -127,3 +128,28 @@ reejecutar-pipelines-pendientes:
       - git --version
       - python3 scripts/reejecutar_pipelines_pendientes.py
 
+validar-status-pipelines:
+  stage: validar_status
+
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
+
+  needs:
+    - job: reejecutar-pipelines-pendientes
+
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      when: on_success
+    - when: never
+
+  variables:
+    DATA_PROJECT_ID: "7126"
+    DATA_PROJECT_BRANCH: "main"
+
+    DATOS_EJECUCION_DIR: "datos_ejecucion"
+    DATOS_EJECUCION_FILE: "datos_ejecucion.json"
+
+    PENDIENTES_FILE: "ejecuciones_pendientes.json"
+
+  script:
+    - python3 scripts/generar_reporte_status.py
