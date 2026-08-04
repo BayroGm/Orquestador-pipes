@@ -522,9 +522,10 @@ def build_release_entry(environment, branch, path_last_pipeline):
     }
 
 
-def build_pending_entry(project_id, pipeline_url, status, motivo):
+def build_pending_entry(project_id,branch,pipeline_url,status,motivo):
     return {
         "id": safe_string(project_id),
+        "branch": safe_string(branch),
         "path_pipeline": safe_string(pipeline_url),
         "status": safe_string(status),
         "motivo": safe_string(motivo)
@@ -578,6 +579,7 @@ def ejecutar_prev_enviroments(data):
                 pendientes.append(
                     build_pending_entry(
                         project_id,
+                        branch,
                         "",
                         "failed",
                         motivo
@@ -608,6 +610,7 @@ def ejecutar_prev_enviroments(data):
                         build_pending_entry(
                             project_id,
                             "",
+                            "",
                             "failed",
                             motivo
                         )
@@ -637,6 +640,7 @@ def ejecutar_prev_enviroments(data):
                         pendientes.append(
                             build_pending_entry(
                                 project_id,
+                                branch,
                                 pipeline_info["pipeline_url"],
                                 pipeline_info["status"],
                                 f"{ft_branch}: {pipeline_info['motivo']}"
@@ -664,6 +668,7 @@ def ejecutar_prev_enviroments(data):
                 pendientes.append(
                     build_pending_entry(
                         project_id,
+                        ft_branch,
                         pipeline_info["pipeline_url"],
                         pipeline_info["status"],
                         f"{branch}: {pipeline_info['motivo']}"
