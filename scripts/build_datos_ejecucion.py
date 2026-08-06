@@ -371,6 +371,28 @@ def load_config_cicd_for_group(group):
         folder_name,
         "CONFIG_CICD.json"
     )
+def load_config_cicd_for_project(project):
+    project_name = safe_string(project.get("name"))
+    folder_name = sanitize_folder_name(project_name)
+
+    config_path = os.path.join(
+        CLONE_DIR,
+        CONFIG_CICD_DIR,
+        folder_name,
+        "CONFIG_CICD.json"
+    )
+
+    if not os.path.exists(config_path):
+        return None
+
+    try:
+        with open(config_path, "r", encoding="utf-8") as file:
+            return json.load(file)
+
+    except Exception as error:
+        print(f"[JSON INVALIDO PROYECTO] {config_path}")
+        print(str(error))
+        return None
 
     if not os.path.exists(config_path):
         print(f"[SIN CONFIG_CICD] {config_path}")
@@ -564,7 +586,87 @@ def build_main_clusters(project_id, cd_entries):
         "sala_b_status": sala_b_status
     }
 
+def add_project_to_datos(
+    project,
+    cd_entries,
+    prev_enviroments,
+    main_projects,
+    main_sala_a,
+    main_sala_b,
+    processed_project_ids
+):
+    project_id_raw = project.get("id")
+    project_id = safe_string(project_id_raw)
+    project_name = safe_string(project.get("name"))
+    project_path = safe_string(project.get("path_with_namespace"))
 
+    if not project_id:
+        return False
+
+    if project_id in processed_project_ids:
+        print(f"[SKIP DUPLICADO] Proyecto ya procesado: {project_name} ({project_id})")
+        return False
+
+    processed_project_ids.add(project_id)
+
+    print(f"Procesando proyecto: {project_name} ({project_id})")
+
+    try:
+        project_id_json = int(project_id)
+    except ValueError:
+        project_id_json = project_id
+
+    main_projects.append(
+        {
+            "name": project_name,
+            "path": project_path,
+            "id": project_id_json
+        }
+    )
+
+    releases = build_prev_releases(
+        project_id,
+        cd_entries
+    )
+
+    if releases:
+        prev_enviroments.append(
+            {
+                "name": project_name,
+                "id": project_id_json,
+                "path": project_path,
+                "releases": releases
+            }
+        )
+
+    main_info = build_main_clusters(
+        project_id,
+        cd_entries
+    )
+
+    if main_info["sala_a_clusters"]:
+        main_sala_a.append(
+            {
+                "name": project_name,
+                "path": project_path,
+                "id": project_id_json,
+                "status": main_info["sala_a_status"],
+                "clusters": main_info["sala_a_clusters"]
+            }
+        )
+
+    if main_info["sala_b_clusters"]:
+        main_sala_b.append(
+            {
+                "name": project_name,
+                "path": project_path,
+                "id": project_id_json,
+                "status": main_info["sala_b_status"],
+                "clusters": main_info["sala_b_clusters"]
+            }
+        )
+
+    return True
 def build_datos_ejecucion():
     root_group = get_group(GROUP_ID_SEARCH)
     leaf_groups, visited_groups = find_leaf_groups(root_group)
@@ -578,6 +680,11 @@ def build_datos_ejecucion():
     config_cicd_leidos = 0
     proyectos_revisados = 0
 
+    processed_project_ids = set()
+
+    # ==================================================
+    # 1. Procesar CONFIG_CICD de grupos hoja
+    # ==================================================
     for group in leaf_groups:
         group_id = safe_string(group.get("id"))
         group_path = safe_string(group.get("full_path"))
@@ -604,69 +711,68 @@ def build_datos_ejecucion():
         print("====================================")
 
         for project in projects:
+            added = add_project_to_datos(
+                project,
+                cd_entries,
+                prev_enviroments,
+                main_projects,
+                main_sala_a,
+                main_sala_b,
+                processed_project_ids
+            )
+
+            if added:
+                proyectos_revisados += 1
+
+    # ==================================================
+    # 2. Procesar CONFIG_CICD de proyectos directos del grupo raiz
+    # ==================================================
+    root_projects = get_direct_projects(GROUP_ID_SEARCH)
+
+    print("")
+    print("====================================")
+    print("Procesando proyectos directos del grupo raiz")
+    print("====================================")
+    print(f"Proyectos directos encontrados: {len(root_projects)}")
+
+    for project in root_projects:
+        project_id = safe_string(project.get("id"))
+        project_name = safe_string(project.get("name"))
+        project_path = safe_string(project.get("path_with_namespace"))
+
+        config = load_config_cicd_for_project(project)
+
+        if not config:
+            continue
+
+        cd_entries = config.get("cd", [])
+
+        if not isinstance(cd_entries, list):
+            print(f"[CONFIG SIN CD LIST PROYECTO] {project_path}")
+            continue
+
+        print("")
+        print("====================================")
+        print("Procesando CONFIG_CICD de proyecto directo")
+        print(f"Proyecto: {project_name}")
+        print(f"ID: {project_id}")
+        print(f"Path: {project_path}")
+        print("====================================")
+
+        config_cicd_leidos += 1
+
+        added = add_project_to_datos(
+            project,
+            cd_entries,
+            prev_enviroments,
+            main_projects,
+            main_sala_a,
+            main_sala_b,
+            processed_project_ids
+        )
+
+        if added:
             proyectos_revisados += 1
-
-            project_id_raw = project.get("id")
-            project_id = safe_string(project_id_raw)
-            project_name = safe_string(project.get("name"))
-            project_path = safe_string(project.get("path_with_namespace"))
-
-            print(f"Procesando proyecto: {project_name} ({project_id})")
-
-            try:
-                project_id_json = int(project_id)
-            except ValueError:
-                project_id_json = project_id
-
-            main_projects.append(
-                {
-                    "name": project_name,
-                    "path": project_path,
-                    "id": project_id_json
-                }
-            )
-
-            releases = build_prev_releases(
-                project_id,
-                cd_entries
-            )
-
-            if releases:
-                prev_enviroments.append(
-                    {
-                        "name": project_name,
-                        "id": project_id_json,
-                        "path": project_path,
-                        "releases": releases
-                    }
-                )
-
-            main_info = build_main_clusters(
-                project_id,
-                cd_entries
-            )
-
-            if main_info["sala_a_clusters"]:
-                main_sala_a.append(
-                    {
-                        "name": project_name,
-                        "path": project_path,
-                        "id": project_id_json,
-                        "status": main_info["sala_a_status"],
-                        "clusters": main_info["sala_a_clusters"]
-                    }
-                )
-
-            if main_info["sala_b_clusters"]:
-                main_sala_b.append(
-                    {
-                        "name": project_name,
-                        "path": project_path,
-                        "id": project_id_json,
-                        "status": main_info["sala_b_status"],
-                        "clusters": main_info["sala_b_clusters"]
-                    }
-                )
 
     datos_ejecucion = {
         "metadata": {
@@ -686,7 +792,6 @@ def build_datos_ejecucion():
     }
 
     return datos_ejecucion
-
 def write_datos_ejecucion_file(datos):
     output_dir = os.path.join(
         CLONE_DIR,
