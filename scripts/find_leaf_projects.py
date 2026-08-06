@@ -483,7 +483,17 @@ def main():
     print(f"DATA_PROJECT_ID={DATA_PROJECT_ID}")
     print(f"DATA_PROJECT_BRANCH={DATA_PROJECT_BRANCH}")
 
-    root_group = get_group(GROUP_ID_SEARCH)
+    root_projects = get_direct_projects(GROUP_ID_SEARCH)
+
+    print("")
+    print("====================================")
+    print("PROYECTOS DIRECTOS DEL GRUPO RAIZ")
+    print("====================================")
+    print(f"Total: {len(root_projects)}")
+
+    for project in root_projects:
+        print( f"- {project['name']} " f"({project['id']})")
+
 
     print("")
     print("Grupo raiz detectado")
@@ -508,6 +518,13 @@ def main():
     for group in leaf_groups:
         if export_group_config(group, used_folders):
             exported_count += 1
+    print("")
+    print("====================================")
+    print("EXPORTANDO CONFIG_CICD DE PROYECTOS")
+    print("====================================")
+
+    for project in root_projects:
+        export_project_config(project)
 
     print("")
     print("====================================")
@@ -526,6 +543,74 @@ def main():
     replace_config_folder_in_data_project()
     commit_and_push_data_project()
 
+
+
+def get_direct_projects(group_id):
+    return gitlab_get_all_pages(
+        f"groups/{encode_gitlab_id(group_id)}/projects",
+        {
+            "include_subgroups": "false"
+        }
+    )
+def get_project_variable(project_id, variable_name):
+
+    response = gitlab_get(
+        f"projects/{encode_gitlab_id(project_id)}/variables/{urllib.parse.quote(variable_name, safe='')}",
+        allow_error=True
+    )
+
+    if not response or response.get("_error"):
+        return None
+
+    return response
+
+def export_project_config(project):
+
+    project_id = project["id"]
+    project_name = safe_string(project["name"])
+    project_path = safe_string(project["path_with_namespace"])
+
+    print("")
+    print("====================================")
+    print("Buscando variable de proyecto")
+    print(f"Proyecto: {project_name}")
+    print(f"Path: {project_path}")
+
+    variable = get_project_variable(
+        project_id,
+        GROUP_VARIABLE_NAME
+    )
+
+    if not variable:
+        print(
+            f"No existe {GROUP_VARIABLE_NAME} en proyecto: {project_path}"
+        )
+        return False
+
+    output_dir = os.path.join(
+        GENERATED_DIR,
+        project_name
+    )
+
+    os.makedirs(output_dir, exist_ok=True)
+
+    output_file = os.path.join(
+        output_dir,
+        "CONFIG_CICD.json"
+    )
+
+    with open(
+        output_file,
+        "w",
+        encoding="utf-8"
+    ) as file:
+        file.write(
+            safe_string(variable.get("value"))
+        )
+
+    print(f"Exportado: {output_file}")
+
+    return True
 
 if __name__ == "__main__":
     main()
