@@ -73,6 +73,7 @@ run-prev-enviroments:
 
 report-creates:
   stage: reports
+  when: manual
   image:
     name: quay.ocp.banorte.com/base/helm:git
 
