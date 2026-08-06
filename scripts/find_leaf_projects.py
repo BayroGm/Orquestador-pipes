@@ -124,9 +124,8 @@ def gitlab_get(path, params=None, allow_404=False):
     except urllib.error.HTTPError as error:
         body = error.read().decode("utf-8", errors="replace")
 
-        if allow_404 and error.code == 404:
+        if error.code in [403, 404]:
             return None
-
         print("ERROR HTTP consultando GitLab")
         print(f"URL: {url}")
         print(f"Status: {error.code}")
