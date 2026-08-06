@@ -45,6 +45,7 @@ build:
 
 run-prev-enviroments:
   stage: run
+  when: manual
   image:
     name: quay.ocp.banorte.com/base/helm:git
 
