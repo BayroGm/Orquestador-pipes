@@ -483,8 +483,14 @@ def main():
     print(f"DATA_PROJECT_ID={DATA_PROJECT_ID}")
     print(f"DATA_PROJECT_BRANCH={DATA_PROJECT_BRANCH}")
 
-    root_projects = get_direct_projects(GROUP_ID_SEARCH)
+    root_group = get_group(GROUP_ID_SEARCH)
 
+    print("")
+    print("Grupo raiz detectado")
+    print(f"ID: {safe_string(root_group.get('id'))}")
+    print(f"Nombre: {safe_string(root_group.get('name'))}")
+    print(f"Path: {safe_string(root_group.get('full_path'))}")
+    root_projects = get_direct_projects(GROUP_ID_SEARCH)
     print("")
     print("====================================")
     print("PROYECTOS DIRECTOS DEL GRUPO RAIZ")
