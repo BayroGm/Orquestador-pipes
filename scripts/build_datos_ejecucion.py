@@ -601,16 +601,6 @@ def build_datos_ejecucion():
         print("====================================")
         print(f"Procesando grupo hoja: {group_path}")
         print(f"Proyectos directos: {len(projects)}")
-        print("")
-        print("DEBUG GROUP")
-        print(f"group_id={group_id}")
-        print(f"group_path={group_path}")
-
-        group_info = get_group(group_id)
-        print(json.dumps(group_info, indent=2, ensure_ascii=False))
-        projects = get_direct_projects(group_id)
-        print("PROJECTS:")
-        print(json.dumps(projects, indent=2, ensure_ascii=False))
         print("====================================")
 
         for project in projects:
