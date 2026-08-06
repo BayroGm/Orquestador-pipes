@@ -45,7 +45,6 @@ build:
 
 run-prev-enviroments:
   stage: run
-  when: manual
   image:
     name: quay.ocp.banorte.com/base/helm:git
 
@@ -54,7 +53,7 @@ run-prev-enviroments:
 
   rules:
     - if: '$CI_COMMIT_BRANCH != "main"'
-      when: on_success
+      when: manual
     - when: never
 
   variables:
@@ -73,7 +72,6 @@ run-prev-enviroments:
 
 report-creates:
   stage: reports
-  when: manual
   image:
     name: quay.ocp.banorte.com/base/helm:git
 
@@ -82,7 +80,7 @@ report-creates:
 
   rules:
     - if: '$CI_COMMIT_BRANCH != "main"'
-      when: on_success
+      when: manual
     - when: never
 
   variables:
@@ -100,7 +98,6 @@ report-creates:
   
 rerun-pendings:
     stage: run
-    when: manual
     image:
       name: quay.ocp.banorte.com/base/helm:git
 
@@ -109,7 +106,7 @@ rerun-pendings:
 
     rules:
       - if: '$CI_COMMIT_BRANCH != "main"'
-        when: on_success
+        when: manual
       - when: never
 
     variables:
@@ -130,7 +127,6 @@ rerun-pendings:
 
 reports-status:
   stage: reports
-  when: manual
   image:
     name: quay.ocp.banorte.com/base/helm:git
 
@@ -139,7 +135,7 @@ reports-status:
 
   rules:
     - if: '$CI_COMMIT_BRANCH != "main"'
-      when: on_success
+      when: manual
     - when: never
 
   variables:
