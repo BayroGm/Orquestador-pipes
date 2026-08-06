@@ -562,7 +562,7 @@ def get_project_variable(project_id, variable_name):
 
     response = gitlab_get(
         f"projects/{encode_gitlab_id(project_id)}/variables/{urllib.parse.quote(variable_name, safe='')}",
-        allow_error=True
+        allow_404=True
     )
 
     if not response or response.get("_error"):
