@@ -75,6 +75,7 @@ trigger-run-environment:
       artifacts: true
   rules:
     - if: '$CI_COMMIT_BRANCH != "main"'
+      when: manual
     - when: never
   trigger:
     include:
