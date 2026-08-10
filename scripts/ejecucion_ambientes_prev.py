@@ -36,7 +36,8 @@ SKIP_CI_COMMIT_MESSAGE = os.getenv(
 ).strip()
 
 # Rama del pipeline = ambiente objetivo.
-# Se inyecta desde el .gitlab-ci.yml como TARGET_BRANCH=$CI_COMMIT_BRANCH
+# Inyectado desde el child pipeline generado dinamicamente.
+# Si esta vacio ejecuta todos los releases (comportamiento legacy).
 TARGET_BRANCH = os.getenv("TARGET_BRANCH", "").strip().lower()
 
 

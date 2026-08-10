@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""
+Genera run-child.yml con un job cuyo nombre es:
+  run-{CI_COMMIT_BRANCH}-environment
+
+Ese job ejecuta ejecucion_ambientes_prev.py filtrando
+los releases cuyo branch coincida con CI_COMMIT_BRANCH.
+"""
+
+import os
+import sys
+
+
+CI_COMMIT_BRANCH = os.getenv("CI_COMMIT_BRANCH", "").strip()
+
+DATA_PROJECT_ID = os.getenv("DATA_PROJECT_ID", "7126").strip()
+DATA_PROJECT_BRANCH = os.getenv("DATA_PROJECT_BRANCH", "main").strip()
+GROUP_ID_SEARCH = os.getenv("GROUP_ID_SEARCH", "480").strip()
+DATOS_EJECUCION_DIR = os.getenv("DATOS_EJECUCION_DIR", "datos_ejecucion").strip()
+DATOS_EJECUCION_FILE = os.getenv("DATOS_EJECUCION_FILE", "datos_ejecucion.json").strip()
+PENDIENTES_FILE = os.getenv("PENDIENTES_FILE", "ejecuciones_pendientes.json").strip()
+IMAGE = os.getenv("CI_JOB_IMAGE", "quay.ocp.banorte.com/base/helm:git").strip()
+
+OUTPUT_FILE = "run-child.yml"
+
+
+def fail(message):
+    print(f"ERROR: {message}")
+    sys.exit(1)
+
+
+def main():
+    if not CI_COMMIT_BRANCH:
+        fail("CI_COMMIT_BRANCH esta vacio")
+
+    job_name = f"run-{CI_COMMIT_BRANCH}-environment"
+
+    print("====================================")
+    print("Generando child pipeline")
+    print("====================================")
+    print(f"Rama        : {CI_COMMIT_BRANCH}")
+    print(f"Nombre job  : {job_name}")
+    print(f"Archivo     : {OUTPUT_FILE}")
+
+    content = f"""# Child pipeline generado dinamicamente
+# Rama: {CI_COMMIT_BRANCH}
+# Job : {job_name}
+
+stages:
+  - run
+
+{job_name}:
+  stage: run
+  image:
+    name: {IMAGE}
+  when: manual
+  variables:
+    GROUP_ID_SEARCH: "{GROUP_ID_SEARCH}"
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    PENDIENTES_FILE: "{PENDIENTES_FILE}"
+    GIT_SSL_NO_VERIFY: "true"
+    TARGET_BRANCH: "{CI_COMMIT_BRANCH}"
+  script:
+    - python3 --version
+    - git --version
+    - python3 scripts/ejecucion_ambientes_prev.py
+"""
+
+    with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
+        f.write(content)
+
+    print(f"Archivo generado: {OUTPUT_FILE}")
+    print("")
+    print(content)
+
+
+if __name__ == "__main__":
+    main()

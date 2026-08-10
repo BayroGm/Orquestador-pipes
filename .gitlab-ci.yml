@@ -1,5 +1,6 @@
 stages:
   - build
+  - generate
   - run
   - reports
 
@@ -45,92 +46,84 @@ build:
     - python3 scripts/build_datos_ejecucion.py
 
 # ─────────────────────────────────────────
-# STAGE: run
-#
-# El nombre del job refleja la rama donde
-# se ejecuta el pipeline, que es el ambiente
-# que se va a desplegar.
-#
-# Solo se activa en ramas distintas a main
-# y requiere accion manual.
+# STAGE: generate
+# Genera el child pipeline con el nombre
+# de job dinamico: run-{rama}-environment
 # ─────────────────────────────────────────
 
-run-${CI_COMMIT_BRANCH}-environment:
-  stage: run
+generate-run-job:
+  stage: generate
   image:
     name: quay.ocp.banorte.com/base/helm:git
-
   needs:
     - job: build
-
   rules:
     - if: '$CI_COMMIT_BRANCH != "main"'
-      when: manual
     - when: never
-
-  variables:
-    GROUP_ID_SEARCH: "480"
-    DATA_PROJECT_ID: "7126"
-    DATA_PROJECT_BRANCH: "main"
-    DATOS_EJECUCION_DIR: "datos_ejecucion"
-    DATOS_EJECUCION_FILE: "datos_ejecucion.json"
-    PENDIENTES_FILE: "ejecuciones_pendientes.json"
-    GIT_SSL_NO_VERIFY: "true"
-    # La rama del pipeline ES el ambiente objetivo
-    TARGET_BRANCH: "$CI_COMMIT_BRANCH"
-
   script:
-    - python3 --version
-    - git --version
-    - python3 scripts/ejecucion_ambientes_prev.py
+    - python3 scripts/generate_run_child.py
+  artifacts:
+    paths:
+      - run-child.yml
+    expire_in: 1 hour
 
 # ─────────────────────────────────────────
-# STAGE: run — reintento de pendientes
+# STAGE: run
+# Ejecuta el child pipeline generado
+# El job dentro del child se llama:
+#   run-{rama}-environment
 # ─────────────────────────────────────────
 
-rerun-pendings:
+trigger-run-environment:
   stage: run
-  image:
-    name: quay.ocp.banorte.com/base/helm:git
-
   needs:
-    - job: run-${CI_COMMIT_BRANCH}-environment
-
+    - job: generate-run-job
+      artifacts: true
   rules:
     - if: '$CI_COMMIT_BRANCH != "main"'
-      when: manual
     - when: never
-
-  variables:
-    DATA_PROJECT_ID: "7126"
-    DATA_PROJECT_BRANCH: "main"
-    DATOS_EJECUCION_DIR: "datos_ejecucion"
-    DATOS_EJECUCION_FILE: "datos_ejecucion.json"
-    PENDIENTES_FILE: "ejecuciones_pendientes.json"
-    GIT_SSL_NO_VERIFY: "true"
-
-  script:
-    - python3 --version
-    - git --version
-    - python3 scripts/reejecutar_pipelines_pendientes.py
+  trigger:
+    include:
+      - artifact: run-child.yml
+        job: generate-run-job
+    strategy: depend
 
 # ─────────────────────────────────────────
 # STAGE: reports
 # ─────────────────────────────────────────
 
-report-creates:
+rerun-pendings:
   stage: reports
   image:
     name: quay.ocp.banorte.com/base/helm:git
-
   needs:
-    - job: run-${CI_COMMIT_BRANCH}-environment
-
+    - job: trigger-run-environment
   rules:
     - if: '$CI_COMMIT_BRANCH != "main"'
       when: manual
     - when: never
+  variables:
+    DATA_PROJECT_ID: "7126"
+    DATA_PROJECT_BRANCH: "main"
+    DATOS_EJECUCION_DIR: "datos_ejecucion"
+    DATOS_EJECUCION_FILE: "datos_ejecucion.json"
+    PENDIENTES_FILE: "ejecuciones_pendientes.json"
+    GIT_SSL_NO_VERIFY: "true"
+  script:
+    - python3 --version
+    - git --version
+    - python3 scripts/reejecutar_pipelines_pendientes.py
 
+report-creates:
+  stage: reports
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
+  needs:
+    - job: trigger-run-environment
+  rules:
+    - if: '$CI_COMMIT_BRANCH != "main"'
+      when: manual
+    - when: never
   variables:
     DATA_PROJECT_ID: "7126"
     DATA_PROJECT_BRANCH: "main"
@@ -138,7 +131,6 @@ report-creates:
     DATOS_EJECUCION_FILE: "datos_ejecucion.json"
     REPORTES_DIR: "reportes"
     GIT_SSL_NO_VERIFY: "true"
-
   script:
     - python3 --version
     - git --version
@@ -148,15 +140,12 @@ reports-status:
   stage: reports
   image:
     name: quay.ocp.banorte.com/base/helm:git
-
   needs:
-    - job: run-${CI_COMMIT_BRANCH}-environment
-
+    - job: trigger-run-environment
   rules:
     - if: '$CI_COMMIT_BRANCH != "main"'
       when: manual
     - when: never
-
   variables:
     DATA_PROJECT_ID: "7126"
     DATA_PROJECT_BRANCH: "main"
@@ -164,6 +153,5 @@ reports-status:
     DATOS_EJECUCION_FILE: "datos_ejecucion.json"
     PENDIENTES_FILE: "ejecuciones_pendientes.json"
     GIT_SSL_NO_VERIFY: "true"
-
   script:
     - python3 scripts/generar_reporte_status.py
