@@ -33,6 +33,8 @@ GIT_USER_EMAIL = os.getenv("GIT_USER_EMAIL", "gitlab-ci@banorte.com").strip()
 
 CLONE_DIR = os.getenv("DATOS_ORQUESTADOR_CLONE_DIR", "_datos_orquestador_status").strip()
 
+TARGET_BRANCH = os.getenv("TARGET_BRANCH", "").strip().lower()
+
 CI_PIPELINE_ID = os.getenv("CI_PIPELINE_ID", "local").strip()
 
 COMMIT_MESSAGE = os.getenv(
@@ -722,6 +724,26 @@ def get_pipeline_status_info(project_id, pipeline_url):
     }
 
 
+def branch_matches_target(branch):
+    """
+    Filtra releases/clusters por TARGET_BRANCH.
+    Si TARGET_BRANCH esta vacio, incluye todo.
+    """
+    if not TARGET_BRANCH:
+        return True
+
+    branch_lower = safe_string(branch).lower()
+
+    if branch_lower == TARGET_BRANCH:
+        return True
+
+    # Patron: branch del config termina en '-' y TARGET empieza con ese prefijo
+    if branch_lower.endswith("-") and TARGET_BRANCH.startswith(branch_lower):
+        return True
+
+    return False
+
+
 def pending_key_prev(item):
     return (
         safe_string(item.get("id")),
@@ -841,6 +863,9 @@ def collect_prev_status(datos, pendientes):
             branch = safe_string(release.get("branch"))
             path_last_pipeline = clean_url(release.get("path_last_pipeline"))
 
+            if not branch_matches_target(branch):
+                continue
+
             info = get_pipeline_status_info(
                 project_id,
                 path_last_pipeline
@@ -917,6 +942,9 @@ def collect_main_status(datos, pendientes):
                 branch = safe_string(cluster.get("branch"))
                 name_job = safe_string(cluster.get("name_job"))
                 path_last_pipeline = clean_url(cluster.get("path_last_pipeline"))
+
+                if not branch_matches_target(branch):
+                    continue
 
                 info = get_pipeline_status_info(
                     project_id,
@@ -1169,6 +1197,7 @@ def main():
     print(f"PENDIENTES_FILE={PENDIENTES_FILE}")
     print(f"REPORTES_DIR={REPORTES_DIR}")
     print(f"CI_PIPELINE_ID={CI_PIPELINE_ID}")
+    print(f"TARGET_BRANCH={TARGET_BRANCH or '(todos)'}")
 
     clone_datos_orquestador()
 
