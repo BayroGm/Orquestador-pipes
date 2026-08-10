@@ -20,11 +20,14 @@ variables:
 
   GIT_SSL_NO_VERIFY: "true"
 
+# ─────────────────────────────────────────
+# STAGE: build
+# ─────────────────────────────────────────
+
 sync-config:
   stage: build
   image:
     name: quay.ocp.banorte.com/base/helm:git
-
   script:
     - python3 --version
     - git --version
@@ -34,16 +37,25 @@ build:
   stage: build
   image:
     name: quay.ocp.banorte.com/base/helm:git
-
   needs:
     - job: sync-config
-
   script:
     - python3 --version
     - git --version
     - python3 scripts/build_datos_ejecucion.py
 
-run-prev-enviroments:
+# ─────────────────────────────────────────
+# STAGE: run
+#
+# El nombre del job refleja la rama donde
+# se ejecuta el pipeline, que es el ambiente
+# que se va a desplegar.
+#
+# Solo se activa en ramas distintas a main
+# y requiere accion manual.
+# ─────────────────────────────────────────
+
+run-${CI_COMMIT_BRANCH}-environment:
   stage: run
   image:
     name: quay.ocp.banorte.com/base/helm:git
@@ -64,11 +76,47 @@ run-prev-enviroments:
     DATOS_EJECUCION_FILE: "datos_ejecucion.json"
     PENDIENTES_FILE: "ejecuciones_pendientes.json"
     GIT_SSL_NO_VERIFY: "true"
+    # La rama del pipeline ES el ambiente objetivo
+    TARGET_BRANCH: "$CI_COMMIT_BRANCH"
 
   script:
     - python3 --version
     - git --version
     - python3 scripts/ejecucion_ambientes_prev.py
+
+# ─────────────────────────────────────────
+# STAGE: run — reintento de pendientes
+# ─────────────────────────────────────────
+
+rerun-pendings:
+  stage: run
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
+
+  needs:
+    - job: run-${CI_COMMIT_BRANCH}-environment
+
+  rules:
+    - if: '$CI_COMMIT_BRANCH != "main"'
+      when: manual
+    - when: never
+
+  variables:
+    DATA_PROJECT_ID: "7126"
+    DATA_PROJECT_BRANCH: "main"
+    DATOS_EJECUCION_DIR: "datos_ejecucion"
+    DATOS_EJECUCION_FILE: "datos_ejecucion.json"
+    PENDIENTES_FILE: "ejecuciones_pendientes.json"
+    GIT_SSL_NO_VERIFY: "true"
+
+  script:
+    - python3 --version
+    - git --version
+    - python3 scripts/reejecutar_pipelines_pendientes.py
+
+# ─────────────────────────────────────────
+# STAGE: reports
+# ─────────────────────────────────────────
 
 report-creates:
   stage: reports
@@ -76,7 +124,7 @@ report-creates:
     name: quay.ocp.banorte.com/base/helm:git
 
   needs:
-    - job: run-prev-enviroments
+    - job: run-${CI_COMMIT_BRANCH}-environment
 
   rules:
     - if: '$CI_COMMIT_BRANCH != "main"'
@@ -95,35 +143,6 @@ report-creates:
     - python3 --version
     - git --version
     - python3 scripts/reporte_ejecucion_ambientes_prev.py
-  
-rerun-pendings:
-    stage: run
-    image:
-      name: quay.ocp.banorte.com/base/helm:git
-
-    needs:
-      - job: run-prev-enviroments
-
-    rules:
-      - if: '$CI_COMMIT_BRANCH != "main"'
-        when: manual
-      - when: never
-
-    variables:
-      DATA_PROJECT_ID: "7126"
-      DATA_PROJECT_BRANCH: "main"
-
-      DATOS_EJECUCION_DIR: "datos_ejecucion"
-      DATOS_EJECUCION_FILE: "datos_ejecucion.json"
-
-      PENDIENTES_FILE: "ejecuciones_pendientes.json"
-
-      GIT_SSL_NO_VERIFY: "true"
-
-    script:
-      - python3 --version
-      - git --version
-      - python3 scripts/reejecutar_pipelines_pendientes.py
 
 reports-status:
   stage: reports
@@ -131,7 +150,7 @@ reports-status:
     name: quay.ocp.banorte.com/base/helm:git
 
   needs:
-    - job: run-prev-enviroments
+    - job: run-${CI_COMMIT_BRANCH}-environment
 
   rules:
     - if: '$CI_COMMIT_BRANCH != "main"'
@@ -141,11 +160,10 @@ reports-status:
   variables:
     DATA_PROJECT_ID: "7126"
     DATA_PROJECT_BRANCH: "main"
-
     DATOS_EJECUCION_DIR: "datos_ejecucion"
     DATOS_EJECUCION_FILE: "datos_ejecucion.json"
-
     PENDIENTES_FILE: "ejecuciones_pendientes.json"
+    GIT_SSL_NO_VERIFY: "true"
 
   script:
     - python3 scripts/generar_reporte_status.py

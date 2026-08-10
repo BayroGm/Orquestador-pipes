@@ -35,6 +35,10 @@ SKIP_CI_COMMIT_MESSAGE = os.getenv(
     "Actualiza ejecucion ambientes previos [skip ci]"
 ).strip()
 
+# Rama del pipeline = ambiente objetivo.
+# Se inyecta desde el .gitlab-ci.yml como TARGET_BRANCH=$CI_COMMIT_BRANCH
+TARGET_BRANCH = os.getenv("TARGET_BRANCH", "").strip().lower()
+
 
 def fail(message):
     print(f"ERROR: {message}")
@@ -508,6 +512,32 @@ def save_ejecuciones_pendientes(pendientes):
     print(pendientes_path)
 
 
+def branch_matches_target(branch):
+    """
+    Determina si un release debe ejecutarse segun TARGET_BRANCH.
+
+    - Si TARGET_BRANCH esta vacio -> ejecuta todos (comportamiento legacy).
+    - Si TARGET_BRANCH tiene valor -> solo ejecuta releases cuyo branch
+      coincida exactamente con TARGET_BRANCH, o cuyo branch sea un patron
+      (termina en '-') que empiece con TARGET_BRANCH.
+    """
+    if not TARGET_BRANCH:
+        return True
+
+    branch_lower = safe_string(branch).lower()
+
+    # Coincidencia exacta
+    if branch_lower == TARGET_BRANCH:
+        return True
+
+    # Patron ft-: el branch del CONFIG_CICD termina en '-'
+    # y TARGET_BRANCH empieza con ese prefijo
+    if branch_lower.endswith("-") and TARGET_BRANCH.startswith(branch_lower):
+        return True
+
+    return False
+
+
 def is_ft_pattern(branch_name):
     branch_name = safe_string(branch_name)
 
@@ -570,6 +600,20 @@ def ejecutar_prev_enviroments(data):
         for release in releases:
             environment = safe_string(release.get("environment"))
             branch = safe_string(release.get("branch"))
+
+            if not branch_matches_target(branch):
+                print(
+                    f"[SKIP] branch='{branch}' no corresponde "
+                    f"a TARGET_BRANCH='{TARGET_BRANCH}'"
+                )
+                new_releases.append(
+                    build_release_entry(
+                        environment,
+                        branch,
+                        safe_string(release.get("path_last_pipeline"))
+                    )
+                )
+                continue
 
             if not branch:
                 motivo = f"Release sin branch para ambiente {environment}"
@@ -797,6 +841,7 @@ def main():
     print(f"DATOS_EJECUCION_DIR={DATOS_EJECUCION_DIR}")
     print(f"DATOS_EJECUCION_FILE={DATOS_EJECUCION_FILE}")
     print(f"PENDIENTES_FILE={PENDIENTES_FILE}")
+    print(f"TARGET_BRANCH={TARGET_BRANCH or '(todos)'}")
 
     clone_datos_orquestador()
 
