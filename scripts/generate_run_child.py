@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Genera run-child.yml con un job cuyo nombre es:
-  run-{CI_COMMIT_BRANCH}-environment
-
-Ese job ejecuta ejecucion_ambientes_prev.py filtrando
-los releases cuyo branch coincida con CI_COMMIT_BRANCH.
+Genera run-child.yml con los jobs:
+  - run-{rama}-environment  (manual)
+  - rerun-pendings          (manual, depende del anterior)
+  - report-creates          (manual, depende de run)
+  - reports-status          (manual, depende de run)
 """
 
 import os
@@ -19,6 +19,7 @@ GROUP_ID_SEARCH = os.getenv("GROUP_ID_SEARCH", "480").strip()
 DATOS_EJECUCION_DIR = os.getenv("DATOS_EJECUCION_DIR", "datos_ejecucion").strip()
 DATOS_EJECUCION_FILE = os.getenv("DATOS_EJECUCION_FILE", "datos_ejecucion.json").strip()
 PENDIENTES_FILE = os.getenv("PENDIENTES_FILE", "ejecuciones_pendientes.json").strip()
+REPORTES_DIR = os.getenv("REPORTES_DIR", "reportes").strip()
 IMAGE = os.getenv("CI_JOB_IMAGE", "quay.ocp.banorte.com/base/helm:git").strip()
 
 OUTPUT_FILE = "run-child.yml"
@@ -43,11 +44,16 @@ def main():
     print(f"Archivo     : {OUTPUT_FILE}")
 
     content = f"""# Child pipeline generado dinamicamente
-# Rama: {CI_COMMIT_BRANCH}
-# Job : {job_name}
+# Rama    : {CI_COMMIT_BRANCH}
+# Job run : {job_name}
 
 stages:
   - run
+  - reports
+
+# ─────────────────────────────────────────
+# STAGE: run
+# ─────────────────────────────────────────
 
 {job_name}:
   stage: run
@@ -67,6 +73,65 @@ stages:
     - python3 --version
     - git --version
     - python3 scripts/ejecucion_ambientes_prev.py
+
+rerun-pendings:
+  stage: run
+  image:
+    name: {IMAGE}
+  needs:
+    - job: {job_name}
+  when: manual
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    PENDIENTES_FILE: "{PENDIENTES_FILE}"
+    GIT_SSL_NO_VERIFY: "true"
+  script:
+    - python3 --version
+    - git --version
+    - python3 scripts/reejecutar_pipelines_pendientes.py
+
+# ─────────────────────────────────────────
+# STAGE: reports
+# ─────────────────────────────────────────
+
+report-creates:
+  stage: reports
+  image:
+    name: {IMAGE}
+  needs:
+    - job: {job_name}
+  when: manual
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    REPORTES_DIR: "{REPORTES_DIR}"
+    GIT_SSL_NO_VERIFY: "true"
+  script:
+    - python3 --version
+    - git --version
+    - python3 scripts/reporte_ejecucion_ambientes_prev.py
+
+reports-status:
+  stage: reports
+  image:
+    name: {IMAGE}
+  needs:
+    - job: {job_name}
+  when: manual
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    PENDIENTES_FILE: "{PENDIENTES_FILE}"
+    GIT_SSL_NO_VERIFY: "true"
+  script:
+    - python3 scripts/generar_reporte_status.py
 """
 
     with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
