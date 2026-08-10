@@ -371,6 +371,21 @@ def load_config_cicd_for_group(group):
         folder_name,
         "CONFIG_CICD.json"
     )
+
+    if not os.path.exists(config_path):
+        print(f"[SIN CONFIG_CICD] {config_path}")
+        return None
+
+    try:
+        with open(config_path, "r", encoding="utf-8") as file:
+            return json.load(file)
+
+    except Exception as error:
+        print(f"[JSON INVALIDO] {config_path}")
+        print(str(error))
+        return None
+
+
 def load_config_cicd_for_project(project):
     project_name = safe_string(project.get("name"))
     folder_name = sanitize_folder_name(project_name)
@@ -383,6 +398,7 @@ def load_config_cicd_for_project(project):
     )
 
     if not os.path.exists(config_path):
+        print(f"[SIN CONFIG_CICD PROYECTO] {config_path}")
         return None
 
     try:
@@ -391,19 +407,6 @@ def load_config_cicd_for_project(project):
 
     except Exception as error:
         print(f"[JSON INVALIDO PROYECTO] {config_path}")
-        print(str(error))
-        return None
-
-    if not os.path.exists(config_path):
-        print(f"[SIN CONFIG_CICD] {config_path}")
-        return None
-
-    try:
-        with open(config_path, "r", encoding="utf-8") as file:
-            return json.load(file)
-
-    except Exception as error:
-        print(f"[JSON INVALIDO] {config_path}")
         print(str(error))
         return None
 
