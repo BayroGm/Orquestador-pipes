@@ -23,6 +23,8 @@ DATA_PROJECT_BRANCH = os.getenv("DATA_PROJECT_BRANCH", "main").strip()
 DATOS_EJECUCION_DIR = os.getenv("DATOS_EJECUCION_DIR", "datos_ejecucion").strip()
 DATOS_EJECUCION_FILE = os.getenv("DATOS_EJECUCION_FILE", "datos_ejecucion.json").strip()
 
+# Ruta del archivo de pendientes (incluye subcarpeta por rama)
+# Ejemplo: pendientes/ft-luis-2/ejecuciones_pendientes.json
 PENDIENTES_FILE = os.getenv("PENDIENTES_FILE", "ejecuciones_pendientes.json").strip()
 
 GIT_USER_NAME = os.getenv("GIT_USER_NAME", "GitLab CI Bot").strip()
@@ -444,10 +446,10 @@ def get_datos_ejecucion_path():
 
 
 def get_pendientes_path():
-    return os.path.join(
-        CLONE_DIR,
-        PENDIENTES_FILE
-    )
+    path = os.path.join(CLONE_DIR, PENDIENTES_FILE)
+    # Crear directorio padre si no existe (ej: pendientes/ft-luis-2/)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    return path
 
 
 def load_datos_ejecucion():

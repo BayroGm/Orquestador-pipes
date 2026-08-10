@@ -27,6 +27,8 @@ DATOS_EJECUCION_FILE = os.getenv(
     "datos_ejecucion.json"
 )
 
+# Ruta del archivo de pendientes (incluye subcarpeta por rama)
+# Ejemplo: pendientes/ft-luis-2/ejecuciones_pendientes.json
 PENDIENTES_FILE = os.getenv(
     "PENDIENTES_FILE",
     "ejecuciones_pendientes.json"
@@ -362,9 +364,13 @@ def commit_and_push():
         ],
         cwd=CLONE_DIR
     )
-    datos_file = os.path.join(DATOS_EJECUCION_DIR,DATOS_EJECUCION_FILE)
+    datos_file = os.path.join(DATOS_EJECUCION_DIR, DATOS_EJECUCION_FILE)
+    files_to_add = [datos_file, PENDIENTES_FILE]
 
-    files_to_add = [datos_file,PENDIENTES_FILE]
+    # Asegurar que el directorio del archivo de pendientes existe
+    pendientes_dir = os.path.dirname(PENDIENTES_FILE)
+    if pendientes_dir:
+        os.makedirs(os.path.join(CLONE_DIR, pendientes_dir), exist_ok=True)
     run_command(["git", "add"] + files_to_add,cwd=CLONE_DIR)
 
     status = subprocess.run(

@@ -24,6 +24,8 @@ DATOS_EJECUCION_FILE = os.getenv("DATOS_EJECUCION_FILE", "datos_ejecucion.json")
 
 PENDIENTES_FILE = os.getenv("PENDIENTES_FILE", "ejecuciones_pendientes.json").strip()
 
+# Directorio de reportes (incluye subcarpeta por rama)
+# Ejemplo: reportes/ft-luis-2
 REPORTES_DIR = os.getenv("REPORTES_DIR", "reportes").strip()
 
 GIT_USER_NAME = os.getenv("GIT_USER_NAME", "GitLab CI Bot").strip()

@@ -18,7 +18,7 @@ DATA_PROJECT_BRANCH = os.getenv("DATA_PROJECT_BRANCH", "main").strip()
 GROUP_ID_SEARCH = os.getenv("GROUP_ID_SEARCH", "480").strip()
 DATOS_EJECUCION_DIR = os.getenv("DATOS_EJECUCION_DIR", "datos_ejecucion").strip()
 DATOS_EJECUCION_FILE = os.getenv("DATOS_EJECUCION_FILE", "datos_ejecucion.json").strip()
-PENDIENTES_FILE = os.getenv("PENDIENTES_FILE", "ejecuciones_pendientes.json").strip()
+PENDIENTES_DIR = os.getenv("PENDIENTES_DIR", "pendientes").strip()
 REPORTES_DIR = os.getenv("REPORTES_DIR", "reportes").strip()
 IMAGE = os.getenv("CI_JOB_IMAGE", "quay.ocp.banorte.com/base/helm:git").strip()
 
@@ -43,6 +43,11 @@ def main():
     print(f"Nombre job  : {job_name}")
     print(f"Archivo     : {OUTPUT_FILE}")
 
+    # Ruta del archivo de pendientes especifica para esta rama
+    pendientes_file = f"{PENDIENTES_DIR}/{CI_COMMIT_BRANCH}/ejecuciones_pendientes.json"
+    # Directorio de reportes especifico para esta rama
+    reportes_dir_branch = f"{REPORTES_DIR}/{CI_COMMIT_BRANCH}"
+
     content = f"""# Child pipeline generado dinamicamente
 # Rama    : {CI_COMMIT_BRANCH}
 # Job run : {job_name}
@@ -66,7 +71,7 @@ stages:
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
-    PENDIENTES_FILE: "{PENDIENTES_FILE}"
+    PENDIENTES_FILE: "{pendientes_file}"
     GIT_SSL_NO_VERIFY: "true"
     TARGET_BRANCH: "{CI_COMMIT_BRANCH}"
   script:
@@ -86,7 +91,7 @@ rerun-pendings:
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
-    PENDIENTES_FILE: "{PENDIENTES_FILE}"
+    PENDIENTES_FILE: "{pendientes_file}"
     GIT_SSL_NO_VERIFY: "true"
   script:
     - python3 --version
@@ -109,7 +114,7 @@ report-creates:
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
-    REPORTES_DIR: "{REPORTES_DIR}"
+    REPORTES_DIR: "{reportes_dir_branch}"
     GIT_SSL_NO_VERIFY: "true"
   script:
     - python3 --version
@@ -128,7 +133,8 @@ reports-status:
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
-    PENDIENTES_FILE: "{PENDIENTES_FILE}"
+    PENDIENTES_FILE: "{pendientes_file}"
+    REPORTES_DIR: "{reportes_dir_branch}"
     GIT_SSL_NO_VERIFY: "true"
   script:
     - python3 scripts/generar_reporte_status.py
