@@ -127,7 +127,6 @@ reports-status:
     name: {IMAGE}
   needs:
     - job: {job_name}
-  when: manual
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
