@@ -48,7 +48,62 @@ def main():
     # Directorio de reportes especifico para esta rama
     reportes_dir_branch = f"{REPORTES_DIR}/{CI_COMMIT_BRANCH}"
 
-    content = f"""# Child pipeline generado dinamicamente
+    # En rama dev: solo reports-status (automatico) y rerun-pendings (manual)
+    if CI_COMMIT_BRANCH == "dev":
+        content = f"""# Child pipeline generado dinamicamente
+# Rama    : {CI_COMMIT_BRANCH}
+# Modo    : solo reports-status y rerun-pendings
+
+stages:
+  - reports
+  - run
+
+# ─────────────────────────────────────────
+# STAGE: reports
+# ─────────────────────────────────────────
+
+reports-status:
+  stage: reports
+  image:
+    name: {IMAGE}
+  when: on_success
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    PENDIENTES_FILE: "{pendientes_file}"
+    REPORTES_DIR: "{reportes_dir_branch}"
+    TARGET_BRANCH: "{CI_COMMIT_BRANCH}"
+    GIT_SSL_NO_VERIFY: "true"
+  script:
+    - python3 scripts/generar_reporte_status.py
+
+# ─────────────────────────────────────────
+# STAGE: run
+# ─────────────────────────────────────────
+
+rerun-pendings:
+  stage: run
+  image:
+    name: {IMAGE}
+  needs:
+    - job: reports-status
+  when: manual
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    PENDIENTES_FILE: "{pendientes_file}"
+    GIT_SSL_NO_VERIFY: "true"
+  script:
+    - python3 --version
+    - git --version
+    - python3 scripts/reejecutar_pipelines_pendientes.py
+"""
+    else:
+        content = f"""# Child pipeline generado dinamicamente
 # Rama    : {CI_COMMIT_BRANCH}
 # Job run : {job_name}
 
