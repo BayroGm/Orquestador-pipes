@@ -1,0 +1,10 @@
+# Approval de ejemplo para Merge Requests
+# Este archivo documenta la configuración de approvals del proyecto.
+#
+# Para configurar approvals via UI:
+# Settings > Merge Requests > Approval rules
+#
+# Approval de ejemplo:
+#   Nombre: "Approval de ejemplo"
+#   Approvers requeridos: 1
+#   Aplica a todas las ramas
