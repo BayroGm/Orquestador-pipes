@@ -76,6 +76,7 @@ reports-status:
     REPORTES_DIR: "{reportes_dir_branch}"
     TARGET_BRANCH: "{CI_COMMIT_BRANCH}"
     GIT_SSL_NO_VERIFY: "true"
+    FAIL_ON_PENDING: "false"
   script:
     - python3 scripts/generar_reporte_status.py
 

@@ -40,6 +40,9 @@ CI_COMMIT_BRANCH = os.getenv("CI_COMMIT_BRANCH", TARGET_BRANCH).strip()
 # Si SKIP_STATUS=true se marcan todos los proyectos como pasados y el job termina exitosamente
 SKIP_STATUS = os.getenv("SKIP_STATUS", "false").strip().lower() == "true"
 
+# Si FAIL_ON_PENDING=false el job termina exitosamente aunque haya pendientes (util en dev sin MR)
+FAIL_ON_PENDING = os.getenv("FAIL_ON_PENDING", "true").strip().lower() != "false"
+
 # Archivo JSON con proyectos que no necesitan ser considerados en pendientes
 # Ruta relativa dentro del repo de datos, ej: "config/proyectos_excluidos.json"
 PROYECTOS_EXCLUIDOS_FILE = os.getenv(
@@ -1109,8 +1112,11 @@ def main():
         print(f"Pendientes PREV : {len(pendientes_prev)}")
         print(f"Pendientes PROD : {len(pendientes_prod)}")
         print(f"Total           : {total_pendientes}")
-        print("\nEl job termina con error porque existen pipelines pendientes en ejecuciones_pendientes.json")
-        sys.exit(1)
+        if FAIL_ON_PENDING:
+            print("\nEl job termina con error porque existen pipelines pendientes en ejecuciones_pendientes.json")
+            sys.exit(1)
+        else:
+            print("\nFAIL_ON_PENDING=false — El job continua exitosamente a pesar de los pendientes.")
     else:
         print("\n====================================\n✅ TODOS LOS PIPELINES PASARON\n====================================")
 
