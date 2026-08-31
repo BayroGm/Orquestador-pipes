@@ -90,7 +90,7 @@ trigger-run-environment:
     - if: '$CI_COMMIT_BRANCH == "dev"'
       when: always
     - if: '$CI_COMMIT_BRANCH != "main"'
-      # when: manual
+      when: manual
     - when: never
   trigger:
     include:
