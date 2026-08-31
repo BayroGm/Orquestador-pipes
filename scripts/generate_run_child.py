@@ -1,17 +1,29 @@
 #!/usr/bin/env python3
 """
 Genera run-child.yml con los jobs:
-  - run-{rama}-environment  (manual)
+  - run-{rama}-environment  (on_success)
   - rerun-pendings          (manual, depende del anterior)
   - report-creates          (manual, depende de run)
   - reports-status          (manual, depende de run)
+
+En rama dev:
+  - Si NO hay MR abierto con dev como source -> 4 jobs completos (igual que otras ramas)
+  - Si SI hay MR abierto con dev como source -> solo reports-status (automatico) y rerun-pendings (manual)
 """
 
+import json
 import os
+import ssl
 import sys
+import urllib.parse
+import urllib.request
+import urllib.error
 
 
 CI_COMMIT_BRANCH = os.getenv("CI_COMMIT_BRANCH", "").strip()
+CI_PROJECT_ID = os.getenv("CI_PROJECT_ID", "").strip()
+CI_API_V4_URL = os.getenv("CI_API_V4_URL", "").strip().rstrip("/")
+ACCESS_TOKEN = os.getenv("ACCESS_TOKEN", "").strip()
 
 DATA_PROJECT_ID = os.getenv("DATA_PROJECT_ID", "7126").strip()
 DATA_PROJECT_BRANCH = os.getenv("DATA_PROJECT_BRANCH", "main").strip()
@@ -30,81 +42,29 @@ def fail(message):
     sys.exit(1)
 
 
-def main():
-    if not CI_COMMIT_BRANCH:
-        fail("CI_COMMIT_BRANCH esta vacio")
+def has_open_mr(project_id, branch):
+    """
+    Retorna True si existe al menos un MR abierto con la rama dada como source_branch.
+    """
+    if not project_id or not branch or not CI_API_V4_URL or not ACCESS_TOKEN:
+        print("WARN: No se puede consultar MRs (faltan CI_PROJECT_ID, CI_API_V4_URL o ACCESS_TOKEN)")
+        return False
+    encoded_id = urllib.parse.quote(str(project_id), safe="")
+    params = urllib.parse.urlencode({"state": "opened", "source_branch": branch, "per_page": 1})
+    url = f"{CI_API_V4_URL}/projects/{encoded_id}/merge_requests?{params}"
+    headers = {"PRIVATE-TOKEN": ACCESS_TOKEN}
+    request = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(request, context=ssl._create_unverified_context()) as response:
+            data = json.loads(response.read().decode("utf-8"))
+            return isinstance(data, list) and len(data) > 0
+    except Exception as e:
+        print(f"WARN: Error consultando MRs: {e}")
+        return False
 
-    job_name = f"run-{CI_COMMIT_BRANCH}-environment"
 
-    print("====================================")
-    print("Generando child pipeline")
-    print("====================================")
-    print(f"Rama        : {CI_COMMIT_BRANCH}")
-    print(f"Nombre job  : {job_name}")
-    print(f"Archivo     : {OUTPUT_FILE}")
-
-    # Ruta del archivo de pendientes especifica para esta rama
-    pendientes_file = f"{PENDIENTES_DIR}/{CI_COMMIT_BRANCH}/ejecuciones_pendientes.json"
-    # Directorio de reportes especifico para esta rama
-    reportes_dir_branch = f"{REPORTES_DIR}/{CI_COMMIT_BRANCH}"
-
-    # En rama dev: solo reports-status (automatico) y rerun-pendings (manual)
-    if CI_COMMIT_BRANCH == "dev":
-        content = f"""# Child pipeline generado dinamicamente
-# Rama    : {CI_COMMIT_BRANCH}
-# Modo    : solo reports-status y rerun-pendings
-
-stages:
-  - reports
-  - run
-
-# ─────────────────────────────────────────
-# STAGE: reports
-# ─────────────────────────────────────────
-
-reports-status:
-  stage: reports
-  image:
-    name: {IMAGE}
-  when: on_success
-  variables:
-    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
-    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
-    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
-    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
-    PENDIENTES_FILE: "{pendientes_file}"
-    REPORTES_DIR: "{reportes_dir_branch}"
-    TARGET_BRANCH: "{CI_COMMIT_BRANCH}"
-    GIT_SSL_NO_VERIFY: "true"
-    FAIL_ON_PENDING: "false"
-  script:
-    - python3 scripts/generar_reporte_status.py
-
-# ─────────────────────────────────────────
-# STAGE: run
-# ─────────────────────────────────────────
-
-rerun-pendings:
-  stage: run
-  image:
-    name: {IMAGE}
-  needs:
-    - job: reports-status
-  when: manual
-  variables:
-    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
-    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
-    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
-    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
-    PENDIENTES_FILE: "{pendientes_file}"
-    GIT_SSL_NO_VERIFY: "true"
-  script:
-    - python3 --version
-    - git --version
-    - python3 scripts/reejecutar_pipelines_pendientes.py
-"""
-    else:
-        content = f"""# Child pipeline generado dinamicamente
+def _build_full_content(job_name, pendientes_file, reportes_dir_branch):
+    return f"""# Child pipeline generado dinamicamente
 # Rama    : {CI_COMMIT_BRANCH}
 # Job run : {job_name}
 
@@ -196,6 +156,93 @@ reports-status:
   script:
     - python3 scripts/generar_reporte_status.py
 """
+
+
+def main():
+    if not CI_COMMIT_BRANCH:
+        fail("CI_COMMIT_BRANCH esta vacio")
+
+    job_name = f"run-{CI_COMMIT_BRANCH}-environment"
+
+    print("====================================")
+    print("Generando child pipeline")
+    print("====================================")
+    print(f"Rama        : {CI_COMMIT_BRANCH}")
+    print(f"Nombre job  : {job_name}")
+    print(f"Archivo     : {OUTPUT_FILE}")
+
+    # Ruta del archivo de pendientes especifica para esta rama
+    pendientes_file = f"{PENDIENTES_DIR}/{CI_COMMIT_BRANCH}/ejecuciones_pendientes.json"
+    # Directorio de reportes especifico para esta rama
+    reportes_dir_branch = f"{REPORTES_DIR}/{CI_COMMIT_BRANCH}"
+
+    # En rama dev: detectar si hay MR abierto para decidir el modo
+    if CI_COMMIT_BRANCH == "dev":
+        mr_activo = has_open_mr(CI_PROJECT_ID, CI_COMMIT_BRANCH)
+        print(f"MR activo   : {'SI' if mr_activo else 'NO'}")
+
+        if mr_activo:
+            # Modo reducido: solo reports-status (automatico) y rerun-pendings (manual)
+            print("Modo        : reducido (hay MR activo)")
+            content = f"""# Child pipeline generado dinamicamente
+# Rama    : {CI_COMMIT_BRANCH}
+# Modo    : reducido (MR activo - solo reports-status y rerun-pendings)
+
+stages:
+  - reports
+  - run
+
+# ─────────────────────────────────────────
+# STAGE: reports
+# ─────────────────────────────────────────
+
+reports-status:
+  stage: reports
+  image:
+    name: {IMAGE}
+  when: on_success
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    PENDIENTES_FILE: "{pendientes_file}"
+    REPORTES_DIR: "{reportes_dir_branch}"
+    TARGET_BRANCH: "{CI_COMMIT_BRANCH}"
+    GIT_SSL_NO_VERIFY: "true"
+    FAIL_ON_PENDING: "false"
+  script:
+    - python3 scripts/generar_reporte_status.py
+
+# ─────────────────────────────────────────
+# STAGE: run
+# ─────────────────────────────────────────
+
+rerun-pendings:
+  stage: run
+  image:
+    name: {IMAGE}
+  needs:
+    - job: reports-status
+  when: manual
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    PENDIENTES_FILE: "{pendientes_file}"
+    GIT_SSL_NO_VERIFY: "true"
+  script:
+    - python3 --version
+    - git --version
+    - python3 scripts/reejecutar_pipelines_pendientes.py
+"""
+        else:
+            # Modo completo: 4 jobs igual que otras ramas
+            print("Modo        : completo (sin MR activo)")
+            content = _build_full_content(job_name, pendientes_file, reportes_dir_branch)
+    else:
+        content = _build_full_content(job_name, pendientes_file, reportes_dir_branch)
 
     with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
         f.write(content)
