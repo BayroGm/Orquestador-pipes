@@ -606,7 +606,7 @@ def process_project(project_entry, datos, pendientes, execution_id):
             project_id, project_name, "", "", "", "failed", motivo
         ))
         record = build_prod_execution_record(
-            execution_id, project_name, "", "", "FAILED"
+            execution_id, project_name, "", "", "", "FAILED"
         )
         upsert_prod_execution(datos, record)
         return 0, 1
@@ -624,7 +624,7 @@ def process_project(project_entry, datos, pendientes, execution_id):
             project_id, project_name, pipeline_id, "", pipeline_url, "failed", motivo
         ))
         record = build_prod_execution_record(
-            execution_id, project_name, pipeline_id, pipeline_url, "TIMEOUT"
+            execution_id, project_name, pipeline_id, pipeline_url, "", "TIMEOUT"
         )
         upsert_prod_execution(datos, record)
         return 0, 1
@@ -651,7 +651,7 @@ def process_project(project_entry, datos, pendientes, execution_id):
             project_id, project_name, pipeline_id, "", pipeline_url, "failed", motivo
         ))
         record = build_prod_execution_record(
-            execution_id, project_name, pipeline_id, "", "NO_JOB_FOUND"
+            execution_id, project_name, pipeline_id, pipeline_url, "", "NO_JOB_FOUND"
         )
         upsert_prod_execution(datos, record)
         return 0, 1
@@ -672,32 +672,61 @@ def process_project(project_entry, datos, pendientes, execution_id):
         print(f"")
         print(f"Ejecutando job: {job_name} (id={job_id}, status_actual={job_status})")
 
-        # Solo ejecutar si el job esta en estado manual o created
-        if job_status not in ("manual", "created", "skipped"):
-            print(
-                f"INFO: job '{job_name}' tiene status '{job_status}'. "
-                f"Se registra el estado actual sin re-ejecutar."
-            )
+        # Si el job ya termino exitosamente, registrar sin re-ejecutar
+        if job_status == "success":
+            print(f"INFO: job '{job_name}' ya tiene status 'success'. Se registra sin re-ejecutar.")
             record = build_prod_execution_record(
-                execution_id, project_name, pipeline_id, job_name,
+                execution_id, project_name, pipeline_id, pipeline_url, job_name, "SUCCESS"
+            )
+            record["finishedAt"] = now_iso()
+            upsert_prod_execution(datos, record)
+            jobs_ejecutados += 1
+            continue
+
+        # Si el job esta en estado terminal fallido
+        if job_status in ("failed", "canceled", "cancelled"):
+            motivo = f"Job en estado terminal {job_status} antes de ejecutar"
+            print(f"WARN: {motivo}")
+            record = build_prod_execution_record(
+                execution_id, project_name, pipeline_id, pipeline_url, job_name,
                 job_status.upper()
             )
             record["finishedAt"] = now_iso()
             upsert_prod_execution(datos, record)
-
-            if job_status == "success":
-                jobs_ejecutados += 1
-            else:
-                jobs_fallidos += 1
-                add_prod_pending(pendientes, build_prod_pending_entry(
-                    project_id, project_name, pipeline_id, job_name,
-                    job_url, job_status,
-                    f"Job en estado {job_status}, no se re-ejecuto"
-                ))
+            jobs_fallidos += 1
+            add_prod_pending(pendientes, build_prod_pending_entry(
+                project_id, project_name, pipeline_id, job_name,
+                job_url, job_status, motivo
+            ))
             continue
 
-        # Ejecutar el job
+        # Ejecutar el job (manual, created, skipped, running, pending)
         play_response = play_job(project_id, job_id)
+
+        if play_response.get("_error"):
+            motivo = safe_string(play_response.get("raw", "Error al ejecutar job"))
+            print(f"ERROR ejecutando job {job_name}: {motivo}")
+            jobs_fallidos += 1
+            record = build_prod_execution_record(
+                execution_id, project_name, pipeline_id, pipeline_url, job_name, "FAILED"
+            )
+            record["finishedAt"] = now_iso()
+            upsert_prod_execution(datos, record)
+            add_prod_pending(pendientes, build_prod_pending_entry(
+                project_id, project_name, pipeline_id, job_name,
+                job_url, "failed", motivo
+            ))
+        else:
+            new_status = safe_string(play_response.get("status", "running"))
+            print(f"OK: job '{job_name}' ejecutado. Nuevo status: {new_status}")
+            jobs_ejecutados += 1
+            record = build_prod_execution_record(
+                execution_id, project_name, pipeline_id, pipeline_url, job_name,
+                new_status.upper()
+            )
+            upsert_prod_execution(datos, record)
+
+    return jobs_ejecutados, jobs_fallidos
 
         if play_response.get("_error"):
             motivo = safe_string(play_response.get("raw", "Error al ejecutar job"))
