@@ -291,6 +291,25 @@ def main():
         print("")
         print(prod_content)
 
+        # En rama main solo se usa production-child.yml.
+        # run-child.yml se declara como artefacto pero no se dispara,
+        # por eso generamos un placeholder YAML valido para evitar
+        # que GitLab falle al intentar subir el artefacto.
+        placeholder = (
+            "# Placeholder - rama main usa production-child.yml\n"
+            "stages:\n"
+            "  - placeholder\n"
+            "\n"
+            "noop:\n"
+            "  stage: placeholder\n"
+            "  script:\n"
+            "    - echo 'rama main: usar trigger-production'\n"
+        )
+        with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
+            f.write(placeholder)
+        print(f"Placeholder generado: {OUTPUT_FILE}")
+        return
+
     # ─────────────────────────────────────────
     # run-child.yml: comportamiento segun rama
     # ─────────────────────────────────────────
