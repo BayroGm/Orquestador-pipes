@@ -489,22 +489,6 @@ def main():
     print(f"ID: {safe_string(root_group.get('id'))}")
     print(f"Nombre: {safe_string(root_group.get('name'))}")
     print(f"Path: {safe_string(root_group.get('full_path'))}")
-    root_projects = get_direct_projects(GROUP_ID_SEARCH)
-    print("")
-    print("====================================")
-    print("PROYECTOS DIRECTOS DEL GRUPO RAIZ")
-    print("====================================")
-    print(f"Total: {len(root_projects)}")
-
-    for project in root_projects:
-        print( f"- {project['name']} " f"({project['id']})")
-
-
-    print("")
-    print("Grupo raiz detectado")
-    print(f"ID: {safe_string(root_group.get('id'))}")
-    print(f"Nombre: {safe_string(root_group.get('name'))}")
-    print(f"Path: {safe_string(root_group.get('full_path'))}")
 
     leaf_groups, visited_groups = find_leaf_groups(root_group)
 
@@ -523,13 +507,19 @@ def main():
     for group in leaf_groups:
         if export_group_config(group, used_folders):
             exported_count += 1
+
+    # Exportar CONFIG_CICD de proyectos directos del grupo raiz
     print("")
     print("====================================")
-    print("EXPORTANDO CONFIG_CICD DE PROYECTOS")
+    print("EXPORTANDO CONFIG_CICD DE PROYECTOS DIRECTOS")
     print("====================================")
 
+    root_projects = get_direct_projects(GROUP_ID_SEARCH)
+    print(f"Proyectos directos encontrados: {len(root_projects)}")
+
     for project in root_projects:
-        export_project_config(project)
+        if export_project_config(project):
+            exported_count += 1
 
     print("")
     print("====================================")
