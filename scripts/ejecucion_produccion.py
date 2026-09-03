@@ -194,37 +194,62 @@ def get_project_info(project_id):
     return gitlab_get(f"projects/{encode_gitlab_id(project_id)}")
 
 
-def get_latest_pipeline(project_id, branch):
+def create_pipeline(project_id, branch):
     """
-    Retorna el pipeline mas reciente del proyecto en la rama indicada.
+    Crea un nuevo pipeline en el proyecto para la rama indicada.
+    Retorna el objeto pipeline o None si fallo.
     """
-    pipelines = gitlab_get(
-        f"projects/{encode_gitlab_id(project_id)}/pipelines",
-        params={"ref": branch, "per_page": 1, "order_by": "id", "sort": "desc"},
+    print(f"Creando pipeline en proyecto={project_id} rama={branch}")
+    response = gitlab_post(
+        f"projects/{encode_gitlab_id(project_id)}/pipeline",
+        data={"ref": branch},
         allow_error=True
     )
-    if not isinstance(pipelines, list) or not pipelines:
+    if response.get("_error"):
+        print(f"ERROR creando pipeline: {response.get('raw', '')}")
         return None
-    return pipelines[0]
+    pipeline_id = safe_string(response.get("id"))
+    pipeline_url = safe_string(response.get("web_url"))
+    pipeline_status = safe_string(response.get("status"))
+    print(f"Pipeline creado: id={pipeline_id} status={pipeline_status} url={pipeline_url}")
+    return response
 
 
-def get_pipeline_jobs(project_id, pipeline_id):
-    """
-    Retorna todos los jobs de un pipeline (incluyendo manuales).
-    """
-    return gitlab_get_all_pages(
-        f"projects/{encode_gitlab_id(project_id)}/pipelines/{encode_gitlab_id(pipeline_id)}/jobs",
-        {"scope[]": "manual"}
-    ) + gitlab_get_all_pages(
-        f"projects/{encode_gitlab_id(project_id)}/pipelines/{encode_gitlab_id(pipeline_id)}/jobs",
-        {"scope[]": "created"}
-    ) + gitlab_get_all_pages(
-        f"projects/{encode_gitlab_id(project_id)}/pipelines/{encode_gitlab_id(pipeline_id)}/jobs",
-        {"scope[]": "success"}
-    ) + gitlab_get_all_pages(
-        f"projects/{encode_gitlab_id(project_id)}/pipelines/{encode_gitlab_id(pipeline_id)}/jobs",
-        {"scope[]": "failed"}
+# Estados que indican que el pipeline ya tiene jobs listos
+PIPELINE_READY_STATUSES = {"manual", "running", "success", "failed", "canceled"}
+PIPELINE_POLL_SECONDS = int(os.getenv("PIPELINE_POLL_SECONDS", "15"))
+PIPELINE_POLL_RETRIES = int(os.getenv("PIPELINE_POLL_RETRIES", "40"))
+
+
+def get_pipeline_status(project_id, pipeline_id):
+    response = gitlab_get(
+        f"projects/{encode_gitlab_id(project_id)}/pipelines/{encode_gitlab_id(pipeline_id)}",
+        allow_error=True
     )
+    if not response or response.get("_error"):
+        return ""
+    return safe_string(response.get("status"))
+
+
+def wait_pipeline_ready(project_id, pipeline_id):
+    """
+    Espera a que el pipeline alcance un estado en el que los jobs
+    ya esten disponibles (manual, running, success, failed, canceled).
+    Retorna el status final o '' si se agotaron los reintentos.
+    """
+    print(
+        f"Esperando pipeline id={pipeline_id} "
+        f"(max {PIPELINE_POLL_RETRIES} intentos cada {PIPELINE_POLL_SECONDS}s)"
+    )
+    for attempt in range(1, PIPELINE_POLL_RETRIES + 1):
+        status = get_pipeline_status(project_id, pipeline_id)
+        print(f"  Intento {attempt}/{PIPELINE_POLL_RETRIES} - status={status}")
+        if status in PIPELINE_READY_STATUSES:
+            print(f"Pipeline listo con status={status}")
+            return status
+        time.sleep(PIPELINE_POLL_SECONDS)
+    print(f"WARN: Pipeline {pipeline_id} no alcanzo estado listo tras {PIPELINE_POLL_RETRIES} intentos")
+    return ""
 
 
 def get_all_pipeline_jobs(project_id, pipeline_id):
