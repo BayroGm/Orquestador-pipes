@@ -728,31 +728,6 @@ def process_project(project_entry, datos, pendientes, execution_id):
             upsert_prod_execution(datos, record)
 
     return jobs_ejecutados, jobs_fallidos
-
-        if play_response.get("_error"):
-            motivo = safe_string(play_response.get("raw", "Error al ejecutar job"))
-            print(f"ERROR ejecutando job {job_name}: {motivo}")
-            jobs_fallidos += 1
-
-            record = build_prod_execution_record(
-                execution_id, project_name, pipeline_id, job_name, "FAILED"
-            )
-            record["finishedAt"] = now_iso()
-            upsert_prod_execution(datos, record)
-
-            add_prod_pending(pendientes, build_prod_pending_entry(
-                project_id, project_name, pipeline_id, job_name,
-                job_url, "failed", motivo
-            ))
-        else:
-            new_status = safe_string(play_response.get("status", "running"))
-            print(f"OK: job '{job_name}' ejecutado. Nuevo status: {new_status}")
-            jobs_ejecutados += 1
-
-            record = build_prod_execution_record(
-                execution_id, project_name, pipeline_id, job_name,
-                new_status.upper()
-            )
             upsert_prod_execution(datos, record)
 
     return jobs_ejecutados, jobs_fallidos
