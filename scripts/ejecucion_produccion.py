@@ -431,7 +431,7 @@ def build_execution_id():
 
 
 def build_prod_execution_record(
-    execution_id, project_name, pipeline_id, deploy_job_name, status
+    execution_id, project_name, pipeline_id, pipeline_url, deploy_job_name, status
 ):
     """
     Construye el registro de ejecucion productiva para datos_ejecucion.json.
@@ -442,7 +442,8 @@ def build_prod_execution_record(
         "room": SALA,
         "project": project_name,
         "pipelineId": safe_string(pipeline_id),
-        "deployJob": deploy_job_name,
+        "pipelineUrl": safe_string(pipeline_url),
+        "deployJob": safe_string(deploy_job_name),
         "status": status,
         "startedAt": now_iso(),
         "finishedAt": ""
