@@ -9,6 +9,12 @@ Genera run-child.yml con los jobs:
 En rama dev:
   - Si NO hay MR abierto con dev como source -> 4 jobs completos (igual que otras ramas)
   - Si SI hay MR abierto con dev como source -> solo reports-status (automatico) y rerun-pendings (manual)
+
+En rama main:
+  - Genera adicionalmente el child pipeline de produccion (production-child.yml)
+  - El child de produccion contiene trigger-sala-a y trigger-sala-b
+  - Sala A: jobs deploy-prd* que NO terminan en 'b'
+  - Sala B: jobs deploy-prd* que terminan en 'b'
 """
 
 import json
@@ -35,6 +41,7 @@ REPORTES_DIR = os.getenv("REPORTES_DIR", "reportes").strip()
 IMAGE = os.getenv("CI_JOB_IMAGE", "quay.ocp.banorte.com/base/helm:git").strip()
 
 OUTPUT_FILE = "run-child.yml"
+PRODUCTION_CHILD_FILE = "production-child.yml"
 
 
 def fail(message):
@@ -158,6 +165,101 @@ reports-status:
 """
 
 
+# ─────────────────────────────────────────
+# PRODUCCION: generacion del child pipeline
+# Solo se ejecuta cuando CI_COMMIT_BRANCH == "main"
+# ─────────────────────────────────────────
+
+def _build_production_child(pendientes_file, reportes_dir_branch):
+    """
+    Genera production-child.yml con:
+      - trigger-sala-a  (manual)
+      - trigger-sala-b  (manual)
+      - reports-status-prod (manual, depende de ambas salas)
+    """
+    return f"""# Child pipeline de PRODUCCION generado dinamicamente
+# Rama    : {CI_COMMIT_BRANCH}
+# Solo disponible cuando CI_COMMIT_BRANCH == main
+
+stages:
+  - salas
+  - reports
+
+# ─────────────────────────────────────────
+# STAGE: salas
+# Cada sala lanza ejecucion_produccion.py con SALA=A o SALA=B
+# El script descubre dinamicamente los jobs deploy-prd* via API
+# y clasifica: sin sufijo 'b' -> Sala A, con sufijo 'b' -> Sala B
+# ─────────────────────────────────────────
+
+trigger-sala-a:
+  stage: salas
+  image:
+    name: {IMAGE}
+  when: manual
+  allow_failure: false
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    PENDIENTES_FILE: "{pendientes_file}"
+    GIT_SSL_NO_VERIFY: "true"
+    SALA: "A"
+    ENVIRONMENT: "produccion"
+  script:
+    - python3 --version
+    - git --version
+    - python3 scripts/ejecucion_produccion.py
+
+trigger-sala-b:
+  stage: salas
+  image:
+    name: {IMAGE}
+  when: manual
+  allow_failure: false
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    PENDIENTES_FILE: "{pendientes_file}"
+    GIT_SSL_NO_VERIFY: "true"
+    SALA: "B"
+    ENVIRONMENT: "produccion"
+  script:
+    - python3 --version
+    - git --version
+    - python3 scripts/ejecucion_produccion.py
+
+# ─────────────────────────────────────────
+# STAGE: reports
+# ─────────────────────────────────────────
+
+reports-status-prod:
+  stage: reports
+  image:
+    name: {IMAGE}
+  needs:
+    - job: trigger-sala-a
+      optional: true
+    - job: trigger-sala-b
+      optional: true
+  when: manual
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    PENDIENTES_FILE: "{pendientes_file}"
+    REPORTES_DIR: "{reportes_dir_branch}"
+    TARGET_BRANCH: "main"
+    GIT_SSL_NO_VERIFY: "true"
+  script:
+    - python3 scripts/generar_reporte_status.py
+"""
+
+
 def main():
     if not CI_COMMIT_BRANCH:
         fail("CI_COMMIT_BRANCH esta vacio")
@@ -176,13 +278,27 @@ def main():
     # Directorio de reportes especifico para esta rama
     reportes_dir_branch = f"{REPORTES_DIR}/{CI_COMMIT_BRANCH}"
 
-    # En rama dev: detectar si hay MR abierto para decidir el modo
+    # ─────────────────────────────────────────
+    # PRODUCCION: solo en rama main
+    # ─────────────────────────────────────────
+    if CI_COMMIT_BRANCH == "main":
+        print("")
+        print("Rama main detectada: generando production-child.yml")
+        prod_content = _build_production_child(pendientes_file, reportes_dir_branch)
+        with open(PRODUCTION_CHILD_FILE, "w", encoding="utf-8") as f:
+            f.write(prod_content)
+        print(f"Archivo generado: {PRODUCTION_CHILD_FILE}")
+        print("")
+        print(prod_content)
+
+    # ─────────────────────────────────────────
+    # run-child.yml: comportamiento segun rama
+    # ─────────────────────────────────────────
     if CI_COMMIT_BRANCH == "dev":
         mr_activo = has_open_mr(CI_PROJECT_ID, CI_COMMIT_BRANCH)
         print(f"MR activo   : {'SI' if mr_activo else 'NO'}")
 
         if mr_activo:
-            # Modo reducido: solo reports-status (automatico) y rerun-pendings (manual)
             print("Modo        : reducido (hay MR activo)")
             content = f"""# Child pipeline generado dinamicamente
 # Rama    : {CI_COMMIT_BRANCH}
@@ -238,7 +354,6 @@ rerun-pendings:
     - python3 scripts/reejecutar_pipelines_pendientes.py
 """
         else:
-            # Modo completo: 4 jobs igual que otras ramas
             print("Modo        : completo (sin MR activo)")
             content = _build_full_content(job_name, pendientes_file, reportes_dir_branch)
     else:

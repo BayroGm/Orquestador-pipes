@@ -62,19 +62,19 @@ generate-run-job:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       when: never
-    - if: '$CI_COMMIT_BRANCH != "main"'
-    - when: never
+    - when: always
   script:
     - python3 scripts/generate_run_child.py
   artifacts:
     paths:
       - run-child.yml
+      - production-child.yml
     expire_in: 1 hour
 
 # ─────────────────────────────────────────
 # STAGE: run
 # Lanza el child pipeline que contiene:
-#   - run-{rama}-environment  (manual)
+#   - run-{rama}-environment  (automatico/manual segun rama)
 #   - rerun-pendings          (manual)
 #   - report-creates          (manual)
 #   - reports-status          (manual)
@@ -90,11 +90,37 @@ trigger-run-environment:
       when: never
     - if: '$CI_COMMIT_BRANCH == "dev"'
       when: always
-    - if: '$CI_COMMIT_BRANCH != "main"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      when: never
+    - when: manual
+  trigger:
+    include:
+      - artifact: run-child.yml
+        job: generate-run-job
+    strategy: depend
+
+# ─────────────────────────────────────────
+# STAGE: run (PRODUCCION)
+# Solo disponible en rama main.
+# Lanza el child pipeline de produccion que contiene:
+#   - trigger-sala-a  (manual)
+#   - trigger-sala-b  (manual)
+#   - reports-status-prod (manual)
+# ─────────────────────────────────────────
+
+trigger-production:
+  stage: run
+  needs:
+    - job: generate-run-job
+      artifacts: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == "main"'
       when: manual
     - when: never
   trigger:
     include:
-      - artifact: run-child.yml
+      - artifact: production-child.yml
         job: generate-run-job
     strategy: depend
