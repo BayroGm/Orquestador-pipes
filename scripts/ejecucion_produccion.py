@@ -595,11 +595,11 @@ def process_project(project_entry, datos, pendientes, execution_id):
         print("SKIP: proyecto sin ID")
         return 0, 0
 
-    # Obtener el ultimo pipeline en rama main del proyecto
-    pipeline = get_latest_pipeline(project_id, PROD_BRANCH)
+    # Paso 1: Crear nuevo pipeline en rama main
+    pipeline = create_pipeline(project_id, PROD_BRANCH)
 
     if not pipeline:
-        motivo = f"No se encontro pipeline en rama {PROD_BRANCH}"
+        motivo = f"No se pudo crear pipeline en rama {PROD_BRANCH}"
         print(f"SKIP: {motivo}")
         add_prod_pending(pendientes, build_prod_pending_entry(
             project_id, project_name, "", "", "", "failed", motivo
@@ -613,14 +613,28 @@ def process_project(project_entry, datos, pendientes, execution_id):
     pipeline_id = safe_string(pipeline.get("id"))
     pipeline_url = safe_string(pipeline.get("web_url"))
 
-    print(f"Pipeline encontrado: id={pipeline_id} url={pipeline_url}")
+    # Paso 2: Esperar a que el pipeline tenga jobs disponibles
+    pipeline_status = wait_pipeline_ready(project_id, pipeline_id)
 
-    # Obtener todos los jobs del pipeline
+    if not pipeline_status:
+        motivo = f"Pipeline {pipeline_id} no alcanzo estado listo (timeout)"
+        print(f"SKIP: {motivo}")
+        add_prod_pending(pendientes, build_prod_pending_entry(
+            project_id, project_name, pipeline_id, "", pipeline_url, "failed", motivo
+        ))
+        record = build_prod_execution_record(
+            execution_id, project_name, pipeline_id, pipeline_url, "TIMEOUT"
+        )
+        upsert_prod_execution(datos, record)
+        return 0, 1
+
+    # Paso 3: Obtener todos los jobs y filtrar por sala
     all_jobs = get_all_pipeline_jobs(project_id, pipeline_id)
 
     print(f"Total jobs en pipeline: {len(all_jobs)}")
+    for j in all_jobs:
+        print(f"  - {j.get('name')} (status={j.get('status')})")
 
-    # Filtrar jobs deploy-prd* para la sala actual
     sala_jobs = find_deploy_jobs_for_sala(all_jobs, SALA)
 
     if not sala_jobs:
