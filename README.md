@@ -398,6 +398,124 @@ El orquestador realiza las siguientes validaciones antes de generar el child pip
 
 ---
 
+## Flujo Productivo (rama `main`)
+
+El flujo productivo **únicamente se activa cuando el pipeline del orquestador se ejecuta desde la rama `main`**. En cualquier otra rama, los jobs de producción no se generan ni aparecen en el pipeline.
+
+#### Arquitectura del flujo productivo
+
+```
+Pipeline principal (rama main)
+│
+├── Stage: build
+│   ├── sync-config
+│   ├── build
+│   └── generate-run-job  → genera production-child.yml + run-child.yml
+│
+└── Stage: run
+    └── trigger-production (manual)  → lanza production-child.yml
+                │
+                ├── Stage: salas
+                │   ├── trigger-sala-a (manual)
+                │   └── trigger-sala-b (manual)
+                │
+                └── Stage: reports
+                    └── reports-status-prod (manual)
+```
+
+#### Clasificación automática de Salas
+
+El script `scripts/ejecucion_produccion.py` detecta dinámicamente los jobs productivos consultando la API de GitLab. No hay hardcoding de nombres de jobs.
+
+| Sala | Regla de detección | Ejemplos válidos | Ejemplos inválidos |
+|------|-------------------|-----------------|--------------------|
+| **Sala A** | Jobs `deploy-prd*` que **NO** terminan en `b` | `deploy-prd4`, `deploy-prd10`, `deploy-prd5` | `deploy-prd4b`, `deploy-prd5b` |
+| **Sala B** | Jobs `deploy-prd*` que **terminan en** `b` | `deploy-prd4b`, `deploy-prd10b`, `deploy-prd5b` | `deploy-prd4`, `deploy-prd5` |
+
+#### Fuente de verdad: `datos_ejecucion.json`
+
+El flujo productivo lee la sección `main` del archivo `datos_ejecucion.json` para obtener los proyectos de cada sala:
+
+```json
+{
+  "main": {
+    "sala_a": [
+      { "id": "1234", "name": "app1", "path": "app1" },
+      { "id": "1235", "name": "app2", "path": "app2" }
+    ],
+    "sala_b": [
+      { "id": "1236", "name": "app3", "path": "app3" }
+    ]
+  }
+}
+```
+
+#### Registro de ejecuciones productivas
+
+Cada ejecución productiva se registra en `datos_ejecucion.json` bajo la clave `prod_executions`:
+
+```json
+{
+  "prod_executions": [
+    {
+      "executionId": "ORCH-12345-20240901120000",
+      "environment": "produccion",
+      "room": "A",
+      "project": "app1",
+      "pipelineId": "67890",
+      "deployJob": "deploy-prd4",
+      "status": "RUNNING",
+      "startedAt": "2024-09-01T12:00:00Z",
+      "finishedAt": ""
+    }
+  ]
+}
+```
+
+| Campo | Descripción |
+|-------|-------------|
+| `executionId` | ID único de ejecución. Formato: `ORCH-{CI_PIPELINE_ID}-{YYYYMMDDHHMMSS}`. |
+| `environment` | Nombre del ambiente (`produccion`). |
+| `room` | Sala ejecutada (`A` o `B`). |
+| `project` | Nombre del proyecto. |
+| `pipelineId` | ID del pipeline del proyecto destino. |
+| `deployJob` | Nombre del job detectado dinámicamente. |
+| `status` | Estado de la ejecución (`PENDING`, `RUNNING`, `SUCCESS`, `FAILED`, `NO_JOB_FOUND`). |
+| `startedAt` | Timestamp ISO 8601 de inicio. |
+| `finishedAt` | Timestamp ISO 8601 de fin (vacío si aún está en ejecución). |
+
+#### Flujo interno de `ejecucion_produccion.py`
+
+1. Clona el repositorio de datos (`DATA_PROJECT_ID`).
+2. Lee `datos_ejecucion.json` → sección `main.sala_a` o `main.sala_b` según la variable `SALA`.
+3. Para cada proyecto:
+   - Consulta el último pipeline en rama `main` via API.
+   - Obtiene todos los jobs del pipeline.
+   - Filtra jobs cuyo nombre comience con `deploy-prd`.
+   - Clasifica por sala (sufijo `b` = Sala B, sin sufijo = Sala A).
+   - Ejecuta (`play`) cada job detectado via API.
+   - Registra el resultado en `prod_executions` del `datos_ejecucion.json`.
+4. Actualiza `ejecuciones_pendientes.json` con los proyectos/jobs fallidos.
+5. Hace commit y push al repositorio de datos.
+
+#### Variables adicionales para producción
+
+| Variable | Valor | Descripción |
+|----------|-------|-------------|
+| `SALA` | `A` o `B` | Sala a ejecutar. Inyectada automáticamente por el child pipeline. |
+| `ENVIRONMENT` | `produccion` | Nombre del ambiente. |
+| `CI_PIPELINE_ID` | Automática | ID del pipeline orquestador (parte del `executionId`). |
+
+#### Reglas de activación
+
+| Rama | `trigger-production` | `trigger-run-environment` |
+|------|---------------------|---------------------------|
+| `main` | Manual (disponible) | No se genera |
+| `dev` | No se genera | Automático (o reducido si hay MR) |
+| Otras | No se genera | Manual |
+
+---
+
 ## Diagrama de Flujo
 
 ```mermaid
@@ -405,20 +523,33 @@ flowchart TD
     A([Push / Trigger Manual]) --> B[sync-config]
     B --> C[build]
     C --> D[generate-run-job]
-    D --> E{Rama dev con MR activo?}
-    E -- No --> F[run-child.yml completo]
-    E -- Sí --> G[run-child.yml reducido]
-    F --> H[trigger-run-environment]
-    G --> H
-    H --> I[Child Pipeline]
-    I --> J[run-rama-environment]
-    J --> K[rerun-pendings]
-    J --> L[report-creates]
-    J --> M[reports-status]
-    J --> N{Trigger por proyecto}
-    N --> O[Pipeline App 1]
-    N --> P[Pipeline App 2]
-    N --> Q[Pipeline App N]
+    D --> E{Rama?}
+
+    E -- dev --> F{MR activo?}
+    F -- No --> G[run-child.yml completo]
+    F -- Sí --> H[run-child.yml reducido]
+    G --> I[trigger-run-environment]
+    H --> I
+    I --> J[Child Pipeline DEV/QA/PRE]
+    J --> K[run-rama-environment]
+    K --> L[rerun-pendings]
+    K --> M[report-creates]
+    K --> N[reports-status]
+
+    E -- main --> O[production-child.yml]
+    O --> P[trigger-production manual]
+    P --> Q[Child Pipeline PRODUCCION]
+    Q --> R[trigger-sala-a manual]
+    Q --> S[trigger-sala-b manual]
+    R --> T[ejecucion_produccion.py SALA=A]
+    S --> U[ejecucion_produccion.py SALA=B]
+    T --> V[Detecta deploy-prdX via API]
+    U --> W[Detecta deploy-prdXb via API]
+    V --> X[Play job en proyecto destino]
+    W --> X
+    Q --> Y[reports-status-prod manual]
+
+    E -- otras --> Z[trigger-run-environment manual]
 ```
 
 ```mermaid
@@ -430,15 +561,32 @@ sequenceDiagram
 
     CI->>CI: sync-config
     CI->>CI: build
-    CI->>CI: generate-run-job (genera run-child.yml)
-    CI->>API: ¿Existe MR abierto en dev?
-    API-->>CI: Sí / No
-    CI->>Child: trigger-run-environment (strategy: depend)
-    Child->>API: Consulta proyectos del grupo AP*
-    API-->>Child: Lista de proyectos
-    Child->>API: Valida rama en cada proyecto
-    API-->>Child: OK / Sin rama
-    Child->>App: Trigger pipeline (por cada proyecto válido)
-    App-->>Child: Estado final (success / failed)
-    Child-->>CI: Estado consolidado
+    CI->>CI: generate-run-job
+    Note over CI: Genera run-child.yml<br/>Si rama=main: tambien production-child.yml
+
+    alt Rama dev/QA/PRE
+        CI->>API: ¿Existe MR abierto en dev?
+        API-->>CI: Si / No
+        CI->>Child: trigger-run-environment (strategy: depend)
+        Child->>API: Consulta proyectos del grupo AP*
+        API-->>Child: Lista de proyectos
+        Child->>API: Valida rama en cada proyecto
+        API-->>Child: OK / Sin rama
+        Child->>App: Trigger pipeline por proyecto
+        App-->>Child: Estado final
+        Child-->>CI: Estado consolidado
+    else Rama main (PRODUCCION)
+        CI->>Child: trigger-production (manual, strategy: depend)
+        Child->>API: Lee datos_ejecucion.json -> main.sala_a / sala_b
+        API-->>Child: Lista de proyectos por sala
+        Child->>API: Obtiene ultimo pipeline en rama main de cada proyecto
+        API-->>Child: pipeline_id
+        Child->>API: Obtiene jobs del pipeline
+        API-->>Child: Lista de jobs
+        Child->>Child: Filtra deploy-prd* y clasifica Sala A/B
+        Child->>API: POST /jobs/{id}/play
+        API-->>Child: Job ejecutado
+        Child->>Child: Registra en prod_executions + pendientes
+        Child-->>CI: Estado consolidado
+    end
 ```
