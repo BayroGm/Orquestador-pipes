@@ -67,6 +67,8 @@ generate-run-job:
     paths:
       - run-child.yml
       - production-child.yml
+      - sala-a-child.yml
+      - sala-b-child.yml
     expire_in: 1 hour
 
 # ─────────────────────────────────────────

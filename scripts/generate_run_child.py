@@ -42,6 +42,7 @@ IMAGE = os.getenv("CI_JOB_IMAGE", "quay.ocp.banorte.com/base/helm:git").strip()
 
 OUTPUT_FILE = "run-child.yml"
 PRODUCTION_CHILD_FILE = "production-child.yml"
+SALA_CHILD_FILES = {"A": "sala-a-child.yml", "B": "sala-b-child.yml"}
 
 
 def fail(message):
@@ -170,68 +171,81 @@ reports-status:
 # Solo se ejecuta cuando CI_COMMIT_BRANCH == "main"
 # ─────────────────────────────────────────
 
+def _build_sala_child(sala, pendientes_file):
+    """
+    Genera el child pipeline para una sala (A, B, ...).
+    Contiene unicamente el job deploy-sala-{X} que ejecuta ejecucion_produccion.py.
+    Nombre del job construido dinamicamente desde la variable SALA.
+    """
+    sala_lower = sala.lower()
+    job_name = f"deploy-sala-{sala_lower}"
+    return f"""# Child pipeline Sala {sala} generado dinamicamente
+# Rama    : {CI_COMMIT_BRANCH}
+
+stages:
+  - deploy
+
+{job_name}:
+  stage: deploy
+  image:
+    name: {IMAGE}
+  when: on_success
+  allow_failure: false
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    PENDIENTES_FILE: "{pendientes_file}"
+    GIT_SSL_NO_VERIFY: "true"
+    SALA: "{sala}"
+    ENVIRONMENT: "produccion"
+  script:
+    - python3 --version
+    - git --version
+    - python3 scripts/ejecucion_produccion.py
+"""
+
+
 def _build_production_child(pendientes_file, reportes_dir_branch):
     """
     Genera production-child.yml con:
-      - trigger-sala-a  (manual)
-      - trigger-sala-b  (manual)
+      - trigger-sala-a  (manual) -> child pipeline sala-a-child.yml
+      - trigger-sala-b  (manual) -> child pipeline sala-b-child.yml
       - reports-status-prod (manual, depende de ambas salas)
+    Cada sala es un child pipeline independiente con strategy: depend.
     """
+    salas = list(SALA_CHILD_FILES.keys())
+    trigger_blocks = ""
+    for sala in salas:
+        sala_lower = sala.lower()
+        child_file = SALA_CHILD_FILES[sala]
+        trigger_blocks += f"""
+trigger-sala-{sala_lower}:
+  stage: salas
+  when: manual
+  allow_failure: false
+  trigger:
+    include:
+      - artifact: {child_file}
+        job: generate-run-job
+    strategy: depend
+"""
+
+    needs_blocks = ""
+    for sala in salas:
+        sala_lower = sala.lower()
+        needs_blocks += f"    - job: trigger-sala-{sala_lower}\n      optional: true\n"
+
     return f"""# Child pipeline de PRODUCCION generado dinamicamente
 # Rama    : {CI_COMMIT_BRANCH}
 # Solo disponible cuando CI_COMMIT_BRANCH == main
+# Cada sala es un child pipeline independiente (strategy: depend)
 
 stages:
   - salas
   - reports
-
-# ─────────────────────────────────────────
-# STAGE: salas
-# Cada sala lanza ejecucion_produccion.py con SALA=A o SALA=B
-# El script descubre dinamicamente los jobs deploy-prd* via API
-# y clasifica: sin sufijo 'b' -> Sala A, con sufijo 'b' -> Sala B
-# ─────────────────────────────────────────
-
-trigger-sala-a:
-  stage: salas
-  image:
-    name: {IMAGE}
-  when: manual
-  allow_failure: false
-  variables:
-    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
-    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
-    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
-    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
-    PENDIENTES_FILE: "{pendientes_file}"
-    GIT_SSL_NO_VERIFY: "true"
-    SALA: "A"
-    ENVIRONMENT: "produccion"
-  script:
-    - python3 --version
-    - git --version
-    - python3 scripts/ejecucion_produccion.py
-
-trigger-sala-b:
-  stage: salas
-  image:
-    name: {IMAGE}
-  when: manual
-  allow_failure: false
-  variables:
-    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
-    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
-    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
-    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
-    PENDIENTES_FILE: "{pendientes_file}"
-    GIT_SSL_NO_VERIFY: "true"
-    SALA: "B"
-    ENVIRONMENT: "produccion"
-  script:
-    - python3 --version
-    - git --version
-    - python3 scripts/ejecucion_produccion.py
-
+{trigger_blocks}
 # ─────────────────────────────────────────
 # STAGE: reports
 # ─────────────────────────────────────────
@@ -241,11 +255,7 @@ reports-status-prod:
   image:
     name: {IMAGE}
   needs:
-    - job: trigger-sala-a
-      optional: true
-    - job: trigger-sala-b
-      optional: true
-  when: manual
+{needs_blocks}  when: manual
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
@@ -283,7 +293,16 @@ def main():
     # ─────────────────────────────────────────
     if CI_COMMIT_BRANCH == "main":
         print("")
-        print("Rama main detectada: generando production-child.yml")
+        print("Rama main detectada: generando child pipelines por sala")
+
+        # Generar child pipeline por sala
+        for sala, sala_file in SALA_CHILD_FILES.items():
+            sala_content = _build_sala_child(sala, pendientes_file)
+            with open(sala_file, "w", encoding="utf-8") as f:
+                f.write(sala_content)
+            print(f"Archivo generado: {sala_file}")
+            print(sala_content)
+
         prod_content = _build_production_child(pendientes_file, reportes_dir_branch)
         with open(PRODUCTION_CHILD_FILE, "w", encoding="utf-8") as f:
             f.write(prod_content)
