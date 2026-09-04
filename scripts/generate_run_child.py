@@ -368,13 +368,15 @@ def main():
         print("")
         print("Rama main detectada: generando child pipelines por sala")
 
-        # Generar child pipeline por sala
-        for sala, sala_file in SALA_CHILD_FILES.items():
-            sala_content = _build_sala_child(sala, pendientes_file)
+        # Generar placeholders para sala-a/b-child.yml (declarados como artefactos)
+        sala_placeholder = (
+            "# Placeholder - logica de proyectos embebida en production-child.yml\n"
+            "stages:\n  - placeholder\nnoop:\n  stage: placeholder\n"
+            "  script:\n    - echo 'placeholder'\n"
+        )
+        for sala_file in SALA_CHILD_FILES.values():
             with open(sala_file, "w", encoding="utf-8") as f:
-                f.write(sala_content)
-            print(f"Archivo generado: {sala_file}")
-            print(sala_content)
+                f.write(sala_placeholder)
 
         prod_content = _build_production_child(pendientes_file, reportes_dir_branch)
         with open(PRODUCTION_CHILD_FILE, "w", encoding="utf-8") as f:
