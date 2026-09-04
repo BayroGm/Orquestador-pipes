@@ -244,14 +244,30 @@ trigger-sala-{sala_lower}:
         sala_lower = sala.lower()
         needs_blocks += f"    - job: trigger-sala-{sala_lower}\n      optional: true\n"
 
+    salas_label = ", ".join(s.lower() for s in salas)
+
     return f"""# Child pipeline de PRODUCCION generado dinamicamente
 # Rama    : {CI_COMMIT_BRANCH}
 # Solo disponible cuando CI_COMMIT_BRANCH == main
 # Cada sala es un child pipeline independiente (trigger: include: content:)
 
 stages:
+  - launch
   - salas
   - reports
+
+# ─────────────────────────────────────────
+# STAGE: launch
+# Nodo visual de bifurcacion: de aqui parten todas las salas en paralelo
+# ─────────────────────────────────────────
+
+launch-pipeline:
+  stage: launch
+  image:
+    name: {IMAGE}
+  when: manual
+  script:
+    - echo "Iniciando despliegue productivo - salas: {salas_label}"
 {sala_blocks}
 # ─────────────────────────────────────────
 # STAGE: reports
