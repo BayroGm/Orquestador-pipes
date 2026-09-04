@@ -229,7 +229,8 @@ def _build_production_child(pendientes_file, reportes_dir_branch):
         sala_blocks += f"""
 trigger-sala-{sala_lower}:
   stage: salas
-  when: manual
+  needs:
+    - job: launch-pipeline
   allow_failure: false
   trigger:
     include:
