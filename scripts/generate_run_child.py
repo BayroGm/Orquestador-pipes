@@ -207,40 +207,35 @@ stages:
 """
 
 
+def _indent(text, spaces=4):
+    """Indenta cada linea de text con el numero de espacios indicado."""
+    pad = " " * spaces
+    return "\n".join(pad + line if line.strip() else line for line in text.splitlines())
+
+
 def _build_production_child(pendientes_file, reportes_dir_branch):
     """
-    Genera production-child.yml con:
-      - trigger-sala-a  (manual) -> ejecuta ejecucion_produccion.py SALA=A
-      - trigger-sala-b  (manual) -> ejecuta ejecucion_produccion.py SALA=B
-      - reports-status-prod (manual, depende de ambas salas)
-    Nota: los child pipelines no pueden referenciar artefactos del pipeline raiz,
-    por eso cada sala es un job directo (no un trigger anidado).
-    La jerarquia visual se logra via el child pipeline de produccion como nivel intermedio.
+    Genera production-child.yml con un trigger por sala.
+    Cada sala es un child pipeline independiente usando trigger: include: content:
+    (YAML inline), lo que evita la limitacion de artefactos en child pipelines.
+    strategy: depend garantiza que el trigger espere al child.
     """
     salas = list(SALA_CHILD_FILES.keys())
     sala_blocks = ""
     for sala in salas:
         sala_lower = sala.lower()
+        sala_yaml = _build_sala_child(sala, pendientes_file)
+        sala_yaml_indented = _indent(sala_yaml, 4)
         sala_blocks += f"""
 trigger-sala-{sala_lower}:
   stage: salas
-  image:
-    name: {IMAGE}
   when: manual
   allow_failure: false
-  variables:
-    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
-    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
-    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
-    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
-    PENDIENTES_FILE: "{pendientes_file}"
-    GIT_SSL_NO_VERIFY: "true"
-    SALA: "{sala}"
-    ENVIRONMENT: "produccion"
-  script:
-    - python3 --version
-    - git --version
-    - python3 scripts/ejecucion_produccion.py
+  trigger:
+    include:
+      - content: |
+{sala_yaml_indented}
+    strategy: depend
 """
 
     needs_blocks = ""
@@ -251,6 +246,7 @@ trigger-sala-{sala_lower}:
     return f"""# Child pipeline de PRODUCCION generado dinamicamente
 # Rama    : {CI_COMMIT_BRANCH}
 # Solo disponible cuando CI_COMMIT_BRANCH == main
+# Cada sala es un child pipeline independiente (trigger: include: content:)
 
 stages:
   - salas
