@@ -42,6 +42,7 @@ IMAGE = os.getenv("CI_JOB_IMAGE", "quay.ocp.banorte.com/base/helm:git").strip()
 
 OUTPUT_FILE = "run-child.yml"
 PRODUCTION_CHILD_FILE = "production-child.yml"
+# Archivos placeholder requeridos como artefactos (ya no se usan como child pipelines)
 SALA_CHILD_FILES = {"A": "sala-a-child.yml", "B": "sala-b-child.yml"}
 
 
@@ -167,25 +168,54 @@ reports-status:
 
 
 # ─────────────────────────────────────────
-# PRODUCCION: generacion del child pipeline
+# PRODUCCION: generacion del child pipeline por proyecto
 # Solo se ejecuta cuando CI_COMMIT_BRANCH == "main"
 # ─────────────────────────────────────────
 
-def _build_sala_child(sala, pendientes_file):
+def _load_datos_ejecucion():
     """
-    Genera el child pipeline para una sala (A, B, ...).
-    Contiene unicamente el job deploy-sala-{X} que ejecuta ejecucion_produccion.py.
-    Nombre del job construido dinamicamente desde la variable SALA.
+    Lee datos_ejecucion.json desde el directorio local del workspace.
+    El archivo ya fue generado por el stage build anterior.
     """
-    sala_lower = sala.lower()
-    job_name = f"deploy-sala-{sala_lower}"
-    return f"""# Child pipeline Sala {sala} generado dinamicamente
-# Rama    : {CI_COMMIT_BRANCH}
+    local_path = os.path.join(DATOS_EJECUCION_DIR, DATOS_EJECUCION_FILE)
+    if not os.path.exists(local_path):
+        print(f"WARN: No se encontro {local_path}. Se generara production-child.yml vacio.")
+        return {}
+    with open(local_path, "r", encoding="utf-8") as f:
+        return json.load(f)
 
-stages:
-  - deploy
 
-{job_name}:
+def _sanitize_job_name(name):
+    """
+    Convierte un nombre de proyecto en un nombre de job valido para GitLab CI.
+    Solo letras, numeros y guiones. Max 63 caracteres.
+    """
+    import re
+    name = str(name).lower().strip()
+    name = re.sub(r"[^a-z0-9-]+", "-", name)
+    name = name.strip("-")[:63]
+    return name or "proyecto"
+
+
+def _indent(text, spaces=4):
+    """Indenta cada linea de text con el numero de espacios indicado."""
+    pad = " " * spaces
+    return "\n".join(pad + line if line.strip() else line for line in text.splitlines())
+
+
+def _build_proyecto_child(proyecto, sala, pendientes_file):
+    """
+    Genera el YAML inline del child pipeline de un proyecto.
+    Contiene un job por cada cluster/deploy definido en proyecto['clusters'].
+    """
+    clusters = proyecto.get("clusters", [])
+    if not clusters:
+        clusters = [{"name_job": f"deploy-{sala.lower()}"}]
+
+    deploy_jobs = ""
+    for cluster in clusters:
+        job_name = str(cluster.get("name_job", f"deploy-{sala.lower()}")).strip()
+        deploy_jobs += f"""{job_name}:
   stage: deploy
   image:
     name: {IMAGE}
@@ -200,65 +230,84 @@ stages:
     GIT_SSL_NO_VERIFY: "true"
     SALA: "{sala}"
     ENVIRONMENT: "produccion"
+    PROJECT_NAME: "{proyecto.get('name', '')}"
+    PROJECT_PATH: "{proyecto.get('path', '')}"
   script:
     - python3 --version
     - git --version
     - python3 scripts/ejecucion_produccion.py
+
 """
-
-
-def _indent(text, spaces=4):
-    """Indenta cada linea de text con el numero de espacios indicado."""
-    pad = " " * spaces
-    return "\n".join(pad + line if line.strip() else line for line in text.splitlines())
+    return f"stages:\n  - deploy\n\n{deploy_jobs}"
 
 
 def _build_production_child(pendientes_file, reportes_dir_branch):
     """
-    Genera production-child.yml con un trigger por sala.
-    Cada sala es un child pipeline independiente usando trigger: include: content:
-    (YAML inline), lo que evita la limitacion de artefactos en child pipelines.
-    strategy: depend garantiza que el trigger espere al child.
+    Genera production-child.yml con:
+      - launch-pipeline (manual, punto de entrada)
+      - un trigger por proyecto en sala_a y sala_b (needs: launch-pipeline)
+      - cada trigger lanza un child pipeline inline con los jobs deploy del proyecto
+      - reports-status-prod (manual)
+    Los proyectos se leen desde datos_ejecucion.json local.
     """
-    salas = list(SALA_CHILD_FILES.keys())
-    sala_blocks = ""
-    for sala in salas:
-        sala_lower = sala.lower()
-        sala_yaml = _build_sala_child(sala, pendientes_file)
-        sala_yaml_indented = _indent(sala_yaml, 4)
-        sala_blocks += f"""
-trigger-sala-{sala_lower}:
-  stage: salas
+    datos = _load_datos_ejecucion()
+    main_section = datos.get("main", {})
+
+    # Recopilar proyectos de todas las salas: {job_key: (proyecto, sala)}
+    trigger_blocks = ""
+    trigger_job_names = []
+
+    for sala_key, sala_label in [("sala_a", "A"), ("sala_b", "B")]:
+        proyectos = main_section.get(sala_key, [])
+        if not isinstance(proyectos, list):
+            continue
+        for proyecto in proyectos:
+            nombre = str(proyecto.get("name", "proyecto")).strip()
+            job_key = f"trigger-{_sanitize_job_name(nombre)}-sala-{sala_label.lower()}"
+            proyecto_yaml = _build_proyecto_child(proyecto, sala_label, pendientes_file)
+            proyecto_yaml_indented = _indent(proyecto_yaml, 8)
+            trigger_blocks += f"""
+{job_key}:
+  stage: proyectos
   needs:
     - job: launch-pipeline
   allow_failure: false
   trigger:
     include:
       - content: |
-{sala_yaml_indented}
+{proyecto_yaml_indented}
     strategy: depend
 """
+            trigger_job_names.append(job_key)
 
-    needs_blocks = ""
-    for sala in salas:
-        sala_lower = sala.lower()
-        needs_blocks += f"    - job: trigger-sala-{sala_lower}\n      optional: true\n"
+    if not trigger_job_names:
+        # Fallback: sin proyectos en el JSON
+        trigger_blocks = """
+noop:
+  stage: proyectos
+  needs:
+    - job: launch-pipeline
+  script:
+    - echo 'Sin proyectos en datos_ejecucion.json'
+"""
+        trigger_job_names = ["noop"]
 
-    salas_label = ", ".join(s.lower() for s in salas)
+    needs_blocks = "".join(
+        f"    - job: {j}\n      optional: true\n" for j in trigger_job_names
+    )
+    n_proyectos = len(trigger_job_names)
 
     return f"""# Child pipeline de PRODUCCION generado dinamicamente
 # Rama    : {CI_COMMIT_BRANCH}
-# Solo disponible cuando CI_COMMIT_BRANCH == main
-# Cada sala es un child pipeline independiente (trigger: include: content:)
+# Proyectos: {n_proyectos}
 
 stages:
   - launch
-  - salas
+  - proyectos
   - reports
 
 # ─────────────────────────────────────────
 # STAGE: launch
-# Nodo visual de bifurcacion: de aqui parten todas las salas en paralelo
 # ─────────────────────────────────────────
 
 launch-pipeline:
@@ -267,8 +316,9 @@ launch-pipeline:
     name: {IMAGE}
   when: manual
   script:
-    - echo "Iniciando despliegue productivo - salas: {salas_label}"
-{sala_blocks}
+    - echo "Iniciando despliegue productivo"
+    - echo "Proyectos: {n_proyectos}"
+{trigger_blocks}
 # ─────────────────────────────────────────
 # STAGE: reports
 # ─────────────────────────────────────────
