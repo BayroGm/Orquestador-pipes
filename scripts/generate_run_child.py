@@ -210,26 +210,37 @@ stages:
 def _build_production_child(pendientes_file, reportes_dir_branch):
     """
     Genera production-child.yml con:
-      - trigger-sala-a  (manual) -> child pipeline sala-a-child.yml
-      - trigger-sala-b  (manual) -> child pipeline sala-b-child.yml
+      - trigger-sala-a  (manual) -> ejecuta ejecucion_produccion.py SALA=A
+      - trigger-sala-b  (manual) -> ejecuta ejecucion_produccion.py SALA=B
       - reports-status-prod (manual, depende de ambas salas)
-    Cada sala es un child pipeline independiente con strategy: depend.
+    Nota: los child pipelines no pueden referenciar artefactos del pipeline raiz,
+    por eso cada sala es un job directo (no un trigger anidado).
+    La jerarquia visual se logra via el child pipeline de produccion como nivel intermedio.
     """
     salas = list(SALA_CHILD_FILES.keys())
-    trigger_blocks = ""
+    sala_blocks = ""
     for sala in salas:
         sala_lower = sala.lower()
-        child_file = SALA_CHILD_FILES[sala]
-        trigger_blocks += f"""
+        sala_blocks += f"""
 trigger-sala-{sala_lower}:
   stage: salas
+  image:
+    name: {IMAGE}
   when: manual
   allow_failure: false
-  trigger:
-    include:
-      - artifact: {child_file}
-        job: generate-run-job
-    strategy: depend
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    PENDIENTES_FILE: "{pendientes_file}"
+    GIT_SSL_NO_VERIFY: "true"
+    SALA: "{sala}"
+    ENVIRONMENT: "produccion"
+  script:
+    - python3 --version
+    - git --version
+    - python3 scripts/ejecucion_produccion.py
 """
 
     needs_blocks = ""
@@ -240,12 +251,11 @@ trigger-sala-{sala_lower}:
     return f"""# Child pipeline de PRODUCCION generado dinamicamente
 # Rama    : {CI_COMMIT_BRANCH}
 # Solo disponible cuando CI_COMMIT_BRANCH == main
-# Cada sala es un child pipeline independiente (strategy: depend)
 
 stages:
   - salas
   - reports
-{trigger_blocks}
+{sala_blocks}
 # ─────────────────────────────────────────
 # STAGE: reports
 # ─────────────────────────────────────────
