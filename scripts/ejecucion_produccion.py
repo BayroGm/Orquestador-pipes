@@ -728,9 +728,6 @@ def process_project(project_entry, datos, pendientes, execution_id):
             upsert_prod_execution(datos, record)
 
     return jobs_ejecutados, jobs_fallidos
-            upsert_prod_execution(datos, record)
-
-    return jobs_ejecutados, jobs_fallidos
 
 
 def get_sala_projects(datos):
