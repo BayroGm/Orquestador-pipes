@@ -404,6 +404,23 @@ rerun-pendings:
     print("")
     print(content)
 
+    # Generar placeholders para los child files de sala (solo usados en rama main)
+    # Deben existir siempre porque estan declarados como artefactos en .gitlab-ci.yml
+    sala_placeholder = (
+        "# Placeholder - solo disponible en rama main\n"
+        "stages:\n"
+        "  - placeholder\n"
+        "\n"
+        "noop:\n"
+        "  stage: placeholder\n"
+        "  script:\n"
+        "    - echo 'rama main: usar trigger-production'\n"
+    )
+    for sala_file in SALA_CHILD_FILES.values():
+        with open(sala_file, "w", encoding="utf-8") as f:
+            f.write(sala_placeholder)
+        print(f"Placeholder generado: {sala_file}")
+
 
 if __name__ == "__main__":
     main()
