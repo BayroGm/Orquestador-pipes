@@ -176,16 +176,49 @@ reports-status:
 # ─────────────────────────────────────────
 
 def _load_datos_ejecucion():
-  with open(local_path, "r", encoding="utf-8") as f:
-      datos = json.load(f)
+    """
+    Lee datos_ejecucion.json descargado como artefacto
+    desde el job build.
+    """
+    local_path = os.path.join(
+        DATOS_EJECUCION_DIR,
+        DATOS_EJECUCION_FILE
+    )
 
-  main = datos.get("main")
+    print(f"Leyendo datos_ejecucion desde: {local_path}")
 
-  if not isinstance(main, dict):
-      fail("datos_ejecucion.json no contiene la seccion main")
+    if not os.path.isfile(local_path):
+        fail(f"No se encontro el archivo requerido: {local_path}")
 
-  return datos
+    try:
+        with open(local_path, "r", encoding="utf-8") as file:
+            datos = json.load(file)
+    except json.JSONDecodeError as error:
+        fail(f"JSON invalido en {local_path}: {error}")
+    except OSError as error:
+        fail(f"No se pudo leer {local_path}: {error}")
 
+    if not isinstance(datos, dict):
+        fail("datos_ejecucion.json debe contener un objeto JSON")
+
+    main_section = datos.get("main")
+
+    if not isinstance(main_section, dict):
+        fail("datos_ejecucion.json no contiene una seccion 'main' valida")
+
+    sala_a = main_section.get("sala_a", [])
+    sala_b = main_section.get("sala_b", [])
+
+    if not isinstance(sala_a, list):
+        fail("main.sala_a debe ser una lista")
+
+    if not isinstance(sala_b, list):
+        fail("main.sala_b debe ser una lista")
+
+    print(f"Proyectos Sala A: {len(sala_a)}")
+    print(f"Proyectos Sala B: {len(sala_b)}")
+
+    return datos
 
 def _sanitize_job_name(name):
     """
@@ -250,57 +283,17 @@ def _build_production_child(pendientes_file, reportes_dir_branch):
     datos = _load_datos_ejecucion()
     main_section = datos.get("main", {})
 
-    if not isinstance(main_section, dict):
-        fail("La sección 'main' de datos_ejecucion.json no es un objeto válido")
-
-    sala_a = main_section.get("sala_a", [])
-    sala_b = main_section.get("sala_b", [])
-
-    if not isinstance(sala_a, list):
-        fail("main.sala_a no es una lista")
-
-    if not isinstance(sala_b, list):
-        fail("main.sala_b no es una lista")
-
-    print(f"main.sala_a={len(sala_a)}")
-    print(f"main.sala_b={len(sala_b)}")
-
     trigger_blocks = ""
     trigger_job_names = []
 
-    for sala_key, sala_label in [("sala_a", "A"), ("sala_b", "B")]:
+    for sala_key, sala_label in [
+        ("sala_a", "A"),
+        ("sala_b", "B")
+    ]:
         proyectos = main_section.get(sala_key, [])
 
         for proyecto in proyectos:
-            nombre = str(proyecto.get("name", "proyecto")).strip()
-            job_key = (
-                f"trigger-{_sanitize_job_name(nombre)}"
-                f"-sala-{sala_label.lower()}"
-            )
-
-            proyecto_yaml = _build_proyecto_child(
-                proyecto,
-                sala_label,
-                pendientes_file
-            )
-
-            proyecto_yaml_indented = _indent(proyecto_yaml, 8)
-
-            trigger_blocks += f"""
-{job_key}:
-  stage: proyectos
-  needs:
-    - job: launch-pipeline
-  allow_failure: false
-  trigger:
-    include:
-      - content: |
-{proyecto_yaml_indented}
-    strategy: depend
-"""
-
-            trigger_job_names.append(job_key)
-
+            # continúa tu lógica actual
 def main():
     if not CI_COMMIT_BRANCH:
         fail("CI_COMMIT_BRANCH esta vacio")
