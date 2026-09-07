@@ -238,27 +238,45 @@ def _indent(text, spaces=4):
     return "\n".join(pad + line if line.strip() else line for line in text.splitlines())
 
 
-def _build_proyecto_child(proyecto, sala, pendientes_file):
+def _build_proyecto_jobs(proyecto, sala, pendientes_file):
     """
-    Genera el YAML inline del child pipeline de un proyecto.
-    Contiene un job por cada cluster/deploy definido en proyecto['clusters'].
+    Genera los jobs de deploy reales para un proyecto, directamente
+    dentro de production-child.yml (sin trigger/include anidado).
+    Retorna (texto_yaml, lista_nombres_de_jobs).
     """
     clusters = proyecto.get("clusters", [])
     if not clusters:
         clusters = [{"name_job": f"deploy-{sala.lower()}"}]
 
-    deploy_jobs = ""
-    for cluster in clusters:
-        job_name = str(cluster.get("name_job", f"deploy-{sala.lower()}")).strip()
+    nombre_proyecto = str(proyecto.get("name", "proyecto")).strip()
+    project_id = str(proyecto.get("id", "")).strip()
+    project_path = str(proyecto.get("path", "")).strip()
 
-        deploy_jobs += f"""{job_name}:
-  stage: deploy
+    jobs_text = ""
+    job_names = []
+
+    for cluster in clusters:
+        cluster_job_name = str(
+            cluster.get("name_job", f"deploy-{sala.lower()}")
+        ).strip()
+
+        unique_job_name = (
+            f"deploy-{_sanitize_job_name(nombre_proyecto)}"
+            f"-sala-{sala.lower()}"
+            f"-{_sanitize_job_name(cluster_job_name)}"
+        )
+
+        jobs_text += f"""
+{unique_job_name}:
+  stage: proyectos
+  needs:
+    - job: launch-pipeline
   image:
     name: {IMAGE}
   when: on_success
   allow_failure: false
   variables:
-    DATA_PROJECT_ID: "{PROJECT_ID}"
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
@@ -266,61 +284,48 @@ def _build_proyecto_child(proyecto, sala, pendientes_file):
     GIT_SSL_NO_VERIFY: "true"
     SALA: "{sala}"
     ENVIRONMENT: "produccion"
-    PROJECT_ID: "{proyecto.get('id', '')}"
-    PROJECT_NAME: "{proyecto.get('name', '')}"
-    PROJECT_PATH: "{proyecto.get('path', '')}"
-    DEPLOY_JOB_NAME: "{job_name}"
+    PROJECT_ID: "{project_id}"
+    PROJECT_NAME: "{nombre_proyecto}"
+    PROJECT_PATH: "{project_path}"
+    DEPLOY_JOB_NAME: "{cluster_job_name}"
   script:
     - python3 --version
     - git --version
     - python3 scripts/ejecucion_produccion.py
-
 """
-    return f"stages:\n  - deploy\n\n{deploy_jobs}"
+        job_names.append(unique_job_name)
 
+    return jobs_text, job_names
 
 def _build_production_child(pendientes_file, reportes_dir_branch):
     """
     Genera production-child.yml con:
       - launch-pipeline (manual, punto de entrada)
-      - un trigger por proyecto en sala_a y sala_b (needs: launch-pipeline)
-      - cada trigger lanza un child pipeline inline con los jobs deploy del proyecto
+      - un job de deploy real por cada cluster de cada proyecto,
+        en sala_a y sala_b (needs: launch-pipeline), SIN trigger anidado
       - reports-status-prod (manual)
-    Los proyectos se leen desde datos_ejecucion.json local.
     """
     datos = _load_datos_ejecucion()
     main_section = datos.get("main", {})
 
-    trigger_blocks = ""
-    trigger_job_names = []
+    deploy_jobs_text = ""
+    all_job_names = []
 
     for sala_key, sala_label in [("sala_a", "A"), ("sala_b", "B")]:
         proyectos = main_section.get(sala_key, [])
         if not isinstance(proyectos, list):
             continue
         for proyecto in proyectos:
-            nombre = str(proyecto.get("name", "proyecto")).strip()
-            job_key = f"trigger-{_sanitize_job_name(nombre)}-sala-{sala_label.lower()}"
-            proyecto_yaml = _build_proyecto_child(proyecto, sala_label, pendientes_file)
-            proyecto_yaml_indented = _indent(proyecto_yaml, 10)
-            trigger_blocks += f"""
-{job_key}:
-  stage: proyectos
-  needs:
-    - job: launch-pipeline
-  allow_failure: false
-  trigger:
-    include:
-      - content: |
-{proyecto_yaml_indented}
-    strategy: depend
-"""
-            trigger_job_names.append(job_key)
+            jobs_text, job_names = _build_proyecto_jobs(
+                proyecto, sala_label, pendientes_file
+            )
+            deploy_jobs_text += jobs_text
+            all_job_names.extend(job_names)
 
-    n_proyectos = len(trigger_job_names)
+    n_proyectos = len(all_job_names)
 
-    if not trigger_job_names:
-        trigger_blocks = """
+    if not all_job_names:
+        deploy_jobs_text = """
 noop:
   stage: proyectos
   needs:
@@ -330,7 +335,7 @@ noop:
 """
         report_needs = ["noop"]
     else:
-        report_needs = trigger_job_names
+        report_needs = all_job_names
 
     needs_blocks = "".join(
         f"    - job: {j}\n      optional: true\n" for j in report_needs
@@ -338,7 +343,7 @@ noop:
 
     return f"""# Child pipeline de PRODUCCION generado dinamicamente
 # Rama    : {CI_COMMIT_BRANCH}
-# Proyectos: {n_proyectos}
+# Jobs deploy: {n_proyectos}
 
 stages:
   - launch
@@ -356,8 +361,8 @@ launch-pipeline:
   when: manual
   script:
     - 'echo "Iniciando despliegue productivo"'
-    - 'echo "Proyectos: {n_proyectos}"'
-{trigger_blocks}
+    - 'echo "Jobs deploy: {n_proyectos}"'
+{deploy_jobs_text}
 # ─────────────────────────────────────────
 # STAGE: reports
 # ─────────────────────────────────────────
