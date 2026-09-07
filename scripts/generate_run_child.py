@@ -317,7 +317,7 @@ launch-pipeline:
   when: manual
   script:
     - echo "Iniciando despliegue productivo"
-    - echo "Proyectos: {n_proyectos}"
+    - echo "Proyectos {n_proyectos}"
 {trigger_blocks}
 # ─────────────────────────────────────────
 # STAGE: reports
