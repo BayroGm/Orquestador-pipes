@@ -280,20 +280,106 @@ def _build_proyecto_child(proyecto, sala, pendientes_file):
 
 
 def _build_production_child(pendientes_file, reportes_dir_branch):
+    """
+    Genera production-child.yml con:
+      - launch-pipeline (manual, punto de entrada)
+      - un trigger por proyecto en sala_a y sala_b (needs: launch-pipeline)
+      - cada trigger lanza un child pipeline inline con los jobs deploy del proyecto
+      - reports-status-prod (manual)
+    Los proyectos se leen desde datos_ejecucion.json local.
+    """
     datos = _load_datos_ejecucion()
     main_section = datos.get("main", {})
 
     trigger_blocks = ""
     trigger_job_names = []
 
-    for sala_key, sala_label in [
-        ("sala_a", "A"),
-        ("sala_b", "B")
-    ]:
+    for sala_key, sala_label in [("sala_a", "A"), ("sala_b", "B")]:
         proyectos = main_section.get(sala_key, [])
-
+        if not isinstance(proyectos, list):
+            continue
         for proyecto in proyectos:
-            # continúa tu lógica actual
+            nombre = str(proyecto.get("name", "proyecto")).strip()
+            job_key = f"trigger-{_sanitize_job_name(nombre)}-sala-{sala_label.lower()}"
+            proyecto_yaml = _build_proyecto_child(proyecto, sala_label, pendientes_file)
+            proyecto_yaml_indented = _indent(proyecto_yaml, 8)
+            trigger_blocks += f"""
+{job_key}:
+  stage: proyectos
+  needs:
+    - job: launch-pipeline
+  allow_failure: false
+  trigger:
+    include:
+      - content: |
+{proyecto_yaml_indented}
+    strategy: depend
+"""
+            trigger_job_names.append(job_key)
+
+    n_proyectos = len(trigger_job_names)
+
+    if not trigger_job_names:
+        trigger_blocks = """
+noop:
+  stage: proyectos
+  needs:
+    - job: launch-pipeline
+  script:
+    - echo 'Sin proyectos en datos_ejecucion.json'
+"""
+        report_needs = ["noop"]
+    else:
+        report_needs = trigger_job_names
+
+    needs_blocks = "".join(
+        f"    - job: {j}\n      optional: true\n" for j in report_needs
+    )
+
+    return f"""# Child pipeline de PRODUCCION generado dinamicamente
+# Rama    : {CI_COMMIT_BRANCH}
+# Proyectos: {n_proyectos}
+
+stages:
+  - launch
+  - proyectos
+  - reports
+
+# ─────────────────────────────────────────
+# STAGE: launch
+# ─────────────────────────────────────────
+
+launch-pipeline:
+  stage: launch
+  image:
+    name: {IMAGE}
+  when: manual
+  script:
+    - 'echo "Iniciando despliegue productivo"'
+    - 'echo "Proyectos: {n_proyectos}"'
+{trigger_blocks}
+# ─────────────────────────────────────────
+# STAGE: reports
+# ─────────────────────────────────────────
+
+reports-status-prod:
+  stage: reports
+  image:
+    name: {IMAGE}
+  needs:
+{needs_blocks}  when: manual
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    PENDIENTES_FILE: "{pendientes_file}"
+    REPORTES_DIR: "{reportes_dir_branch}"
+    TARGET_BRANCH: "main"
+    GIT_SSL_NO_VERIFY: "true"
+  script:
+    - python3 scripts/generar_reporte_status.py
+"""
 def main():
     if not CI_COMMIT_BRANCH:
         fail("CI_COMMIT_BRANCH esta vacio")
