@@ -54,7 +54,9 @@ from datetime import datetime
 ACCESS_TOKEN = os.getenv("ACCESS_TOKEN", "").strip()
 CI_API_V4_URL = os.getenv("CI_API_V4_URL", "").strip().rstrip("/")
 CI_PIPELINE_ID = os.getenv("CI_PIPELINE_ID", "local").strip()
-
+PROJECT_ID = os.getenv("PROJECT_ID", "").strip()
+PROJECT_NAME = os.getenv("PROJECT_NAME", "").strip()
+DEPLOY_JOB_NAME = os.getenv("DEPLOY_JOB_NAME", "").strip()
 DATA_PROJECT_ID = os.getenv("DATA_PROJECT_ID", "7126").strip()
 DATA_PROJECT_BRANCH = os.getenv("DATA_PROJECT_BRANCH", "main").strip()
 
@@ -731,22 +733,14 @@ def process_project(project_entry, datos, pendientes, execution_id):
 
 
 def get_sala_projects(datos):
-    """
-    Obtiene la lista de proyectos de la sala indicada desde datos_ejecucion.json.
-    Busca en datos['main']['sala_a'] o datos['main']['sala_b'].
-    """
     sala_key = f"sala_{SALA.lower()}"
-    main_section = datos.get("main", {})
+    projects = datos.get("main", {}).get(sala_key, [])
 
-    if not isinstance(main_section, dict):
-        print("WARN: La seccion 'main' en datos_ejecucion.json no es un objeto.")
-        return []
-
-    projects = main_section.get(sala_key, [])
-
-    if not isinstance(projects, list):
-        print(f"WARN: datos['main']['{sala_key}'] no es una lista.")
-        return []
+    if PROJECT_ID:
+        return [
+            project for project in projects
+            if safe_string(project.get("id")) == PROJECT_ID
+        ]
 
     return projects
 

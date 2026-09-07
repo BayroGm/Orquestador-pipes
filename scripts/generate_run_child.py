@@ -39,6 +39,9 @@ DATOS_EJECUCION_FILE = os.getenv("DATOS_EJECUCION_FILE", "datos_ejecucion.json")
 PENDIENTES_DIR = os.getenv("PENDIENTES_DIR", "pendientes").strip()
 REPORTES_DIR = os.getenv("REPORTES_DIR", "reportes").strip()
 IMAGE = os.getenv("CI_JOB_IMAGE", "quay.ocp.banorte.com/base/helm:git").strip()
+PROJECT_ID = os.getenv("PROJECT_ID", "").strip()
+PROJECT_NAME = os.getenv("PROJECT_NAME", "").strip()
+DEPLOY_JOB_NAME = os.getenv("DEPLOY_JOB_NAME", "").strip()
 
 OUTPUT_FILE = "run-child.yml"
 PRODUCTION_CHILD_FILE = "production-child.yml"
@@ -173,16 +176,15 @@ reports-status:
 # ─────────────────────────────────────────
 
 def _load_datos_ejecucion():
-    """
-    Lee datos_ejecucion.json desde el directorio local del workspace.
-    El archivo ya fue generado por el stage build anterior.
-    """
-    local_path = os.path.join(DATOS_EJECUCION_DIR, DATOS_EJECUCION_FILE)
-    if not os.path.exists(local_path):
-        print(f"WARN: No se encontro {local_path}. Se generara production-child.yml vacio.")
-        return {}
-    with open(local_path, "r", encoding="utf-8") as f:
-        return json.load(f)
+  with open(local_path, "r", encoding="utf-8") as f:
+      datos = json.load(f)
+
+  main = datos.get("main")
+
+  if not isinstance(main, dict):
+      fail("datos_ejecucion.json no contiene la seccion main")
+
+  return datos
 
 
 def _sanitize_job_name(name):
@@ -215,6 +217,7 @@ def _build_proyecto_child(proyecto, sala, pendientes_file):
     deploy_jobs = ""
     for cluster in clusters:
         job_name = str(cluster.get("name_job", f"deploy-{sala.lower()}")).strip()
+
         deploy_jobs += f"""{job_name}:
   stage: deploy
   image:
@@ -222,7 +225,7 @@ def _build_proyecto_child(proyecto, sala, pendientes_file):
   when: on_success
   allow_failure: false
   variables:
-    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    DATA_PROJECT_ID: "{PROJECT_ID}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
@@ -230,8 +233,10 @@ def _build_proyecto_child(proyecto, sala, pendientes_file):
     GIT_SSL_NO_VERIFY: "true"
     SALA: "{sala}"
     ENVIRONMENT: "produccion"
+    PROJECT_ID: "{proyecto.get('id', '')}"
     PROJECT_NAME: "{proyecto.get('name', '')}"
     PROJECT_PATH: "{proyecto.get('path', '')}"
+    DEPLOY_JOB_NAME: "{job_name}"
   script:
     - python3 --version
     - git --version

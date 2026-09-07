@@ -50,6 +50,12 @@ build:
     - python3 --version
     - git --version
     - python3 scripts/build_datos_ejecucion.py
+    - mkdir -p datos_ejecucion
+    - cp _datos_orquestador_datos_ejecucion/datos_ejecucion/datos_ejecucion.json datos_ejecucion/datos_ejecucion.json
+  artifacts:
+    paths:
+      - datos_ejecucion/datos_ejecucion.json
+    expire_in: 1 hour
 
 generate-run-job:
   stage: build
@@ -57,12 +63,16 @@ generate-run-job:
     name: quay.ocp.banorte.com/base/helm:git
   needs:
     - job: build
+      artifacts: true
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       when: never
     - when: always
   script:
-    - python3 scripts/generate_run_child.py
+  - test -f datos_ejecucion/datos_ejecucion.json
+  - python3 -m json.tool datos_ejecucion/datos_ejecucion.json > /dev/null
+  - python3 scripts/generate_run_child.py
+  - cat production-child.yml
   artifacts:
     paths:
       - run-child.yml
