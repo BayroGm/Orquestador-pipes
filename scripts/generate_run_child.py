@@ -247,32 +247,45 @@ def _build_proyecto_child(proyecto, sala, pendientes_file):
 
 
 def _build_production_child(pendientes_file, reportes_dir_branch):
-    """
-    Genera production-child.yml con:
-      - launch-pipeline (manual, punto de entrada)
-      - un trigger por proyecto en sala_a y sala_b (needs: launch-pipeline)
-      - cada trigger lanza un child pipeline inline con los jobs deploy del proyecto
-      - reports-status-prod (manual)
-    Los proyectos se leen desde datos_ejecucion.json local.
-    """
-    print(f"main.sala_a=" f"{len(main_section.get('sala_a', []))}")
-    print(f"main.sala_b="f"{len(main_section.get('sala_b', []))}")
     datos = _load_datos_ejecucion()
     main_section = datos.get("main", {})
 
-    # Recopilar proyectos de todas las salas: {job_key: (proyecto, sala)}
+    if not isinstance(main_section, dict):
+        fail("La sección 'main' de datos_ejecucion.json no es un objeto válido")
+
+    sala_a = main_section.get("sala_a", [])
+    sala_b = main_section.get("sala_b", [])
+
+    if not isinstance(sala_a, list):
+        fail("main.sala_a no es una lista")
+
+    if not isinstance(sala_b, list):
+        fail("main.sala_b no es una lista")
+
+    print(f"main.sala_a={len(sala_a)}")
+    print(f"main.sala_b={len(sala_b)}")
+
     trigger_blocks = ""
     trigger_job_names = []
 
     for sala_key, sala_label in [("sala_a", "A"), ("sala_b", "B")]:
         proyectos = main_section.get(sala_key, [])
-        if not isinstance(proyectos, list):
-            continue
+
         for proyecto in proyectos:
             nombre = str(proyecto.get("name", "proyecto")).strip()
-            job_key = f"trigger-{_sanitize_job_name(nombre)}-sala-{sala_label.lower()}"
-            proyecto_yaml = _build_proyecto_child(proyecto, sala_label, pendientes_file)
+            job_key = (
+                f"trigger-{_sanitize_job_name(nombre)}"
+                f"-sala-{sala_label.lower()}"
+            )
+
+            proyecto_yaml = _build_proyecto_child(
+                proyecto,
+                sala_label,
+                pendientes_file
+            )
+
             proyecto_yaml_indented = _indent(proyecto_yaml, 8)
+
             trigger_blocks += f"""
 {job_key}:
   stage: proyectos
@@ -285,70 +298,8 @@ def _build_production_child(pendientes_file, reportes_dir_branch):
 {proyecto_yaml_indented}
     strategy: depend
 """
+
             trigger_job_names.append(job_key)
-
-    if not trigger_job_names:
-        # Fallback: sin proyectos en el JSON
-        trigger_blocks = """
-noop:
-  stage: proyectos
-  needs:
-    - job: launch-pipeline
-  script:
-    - echo 'Sin proyectos en datos_ejecucion.json'
-"""
-        trigger_job_names = ["noop"]
-
-    needs_blocks = "".join(
-        f"    - job: {j}\n      optional: true\n" for j in trigger_job_names
-    )
-    n_proyectos = len(trigger_job_names)
-
-    return f"""# Child pipeline de PRODUCCION generado dinamicamente
-# Rama    : {CI_COMMIT_BRANCH}
-# Proyectos: {n_proyectos}
-
-stages:
-  - launch
-  - proyectos
-  - reports
-
-# ─────────────────────────────────────────
-# STAGE: launch
-# ─────────────────────────────────────────
-
-launch-pipeline:
-  stage: launch
-  image:
-    name: {IMAGE}
-  when: manual
-  script:
-    - echo "Iniciando despliegue productivo"
-    - echo "Proyectos {n_proyectos}"
-{trigger_blocks}
-# ─────────────────────────────────────────
-# STAGE: reports
-# ─────────────────────────────────────────
-
-reports-status-prod:
-  stage: reports
-  image:
-    name: {IMAGE}
-  needs:
-{needs_blocks}  when: manual
-  variables:
-    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
-    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
-    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
-    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
-    PENDIENTES_FILE: "{pendientes_file}"
-    REPORTES_DIR: "{reportes_dir_branch}"
-    TARGET_BRANCH: "main"
-    GIT_SSL_NO_VERIFY: "true"
-  script:
-    - python3 scripts/generar_reporte_status.py
-"""
-
 
 def main():
     if not CI_COMMIT_BRANCH:
