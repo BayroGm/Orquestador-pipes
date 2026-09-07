@@ -250,15 +250,8 @@ def _build_production_child(pendientes_file, reportes_dir_branch):
       - reports-status-prod (manual)
     Los proyectos se leen desde datos_ejecucion.json local.
     """
-    print(
-    f"main.sala_a="
-    f"{len(main_section.get('sala_a', []))}"
-    )
-
-    print(
-        f"main.sala_b="
-        f"{len(main_section.get('sala_b', []))}"
-    )
+    print(f"main.sala_a=" f"{len(main_section.get('sala_a', []))}")
+    print(f"main.sala_b="f"{len(main_section.get('sala_b', []))}")
     datos = _load_datos_ejecucion()
     main_section = datos.get("main", {})
 
