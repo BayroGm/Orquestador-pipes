@@ -302,7 +302,7 @@ def _build_production_child(pendientes_file, reportes_dir_branch):
             nombre = str(proyecto.get("name", "proyecto")).strip()
             job_key = f"trigger-{_sanitize_job_name(nombre)}-sala-{sala_label.lower()}"
             proyecto_yaml = _build_proyecto_child(proyecto, sala_label, pendientes_file)
-            proyecto_yaml_indented = _indent(proyecto_yaml, 8)
+            proyecto_yaml_indented = _indent(proyecto_yaml, 10)
             trigger_blocks += f"""
 {job_key}:
   stage: proyectos

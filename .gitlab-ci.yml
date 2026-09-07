@@ -69,10 +69,9 @@ generate-run-job:
       when: never
     - when: always
   script:
-  - test -f datos_ejecucion/datos_ejecucion.json
-  - python3 -m json.tool datos_ejecucion/datos_ejecucion.json > /dev/null
   - python3 scripts/generate_run_child.py
   - cat production-child.yml
+  - python3 -c "import yaml,sys; yaml.safe_load(open('production-child.yml'))" 
   artifacts:
     paths:
       - run-child.yml
