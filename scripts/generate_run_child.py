@@ -346,6 +346,8 @@ stages:
 
 launch-pipeline:
   stage: launch
+  image:
+    name: {IMAGE}
   when: manual
   script:
     - 'echo "Iniciando despliegue productivo para todas las salas..."'
