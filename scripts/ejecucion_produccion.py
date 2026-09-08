@@ -11,26 +11,14 @@ Flujo:
      a. Consulta via API los jobs del ultimo pipeline en rama 'main'.
      b. Detecta dinamicamente jobs cuyo nombre comience con 'deploy-prd'.
      c. Clasifica:
-        - Sala A: jobs deploy-prd* que NO terminan en 'b'  (ej: deploy-prd4, deploy-prd10)
-        - Sala B: jobs deploy-prd* que terminan en 'b'     (ej: deploy-prd4b, deploy-prd10b)
+        - Sala A: jobs deploy-prd* que NO contienen 'prdsb'
+        - Sala B: jobs deploy-prd* que SÍ contienen 'prdsb'
      d. Ejecuta (play) el job detectado via API.
      e. Registra en datos_ejecucion.json:
         executionId, environment, room, project, pipelineId,
         deployJob, status, startedAt, finishedAt
   4. Actualiza ejecuciones_pendientes.json con los proyectos fallidos.
   5. Hace commit y push al repositorio de datos.
-
-Variables de entorno requeridas:
-  ACCESS_TOKEN          Personal Access Token con permisos api
-  CI_API_V4_URL         URL base de la API GitLab
-  DATA_PROJECT_ID       ID del proyecto de datos
-  DATA_PROJECT_BRANCH   Rama del proyecto de datos (default: main)
-  DATOS_EJECUCION_DIR   Directorio del archivo de datos (default: datos_ejecucion)
-  DATOS_EJECUCION_FILE  Nombre del archivo de datos (default: datos_ejecucion.json)
-  PENDIENTES_FILE       Ruta relativa del archivo de pendientes
-  SALA                  'A' o 'B'
-  ENVIRONMENT           Nombre del ambiente (default: produccion)
-  CI_PIPELINE_ID        ID del pipeline orquestador (inyectado por GitLab)
 """
 
 import json
@@ -291,15 +279,15 @@ def classify_job_sala(job_name):
     Clasifica un job deploy-prd* en sala A o sala B.
 
     Reglas:
-      - Sala B: el nombre termina con 'b' (case-insensitive)
-                Ejemplos: deploy-prd4b, deploy-prd10b
-      - Sala A: el nombre NO termina con 'b'
-                Ejemplos: deploy-prd4, deploy-prd10
+      - Sala B: el nombre contiene 'prdsb' (case-insensitive)
+                Ejemplos: deploy-prdsb-4, deploy-prdsb-5
+      - Sala A: el nombre NO contiene 'prdsb'
+                Ejemplos: deploy-prd4, deploy-prd5
 
     Retorna 'A' o 'B'.
     """
     name = safe_string(job_name).lower()
-    if name.endswith("b"):
+    if "prdsb" in name:
         return "B"
     return "A"
 
