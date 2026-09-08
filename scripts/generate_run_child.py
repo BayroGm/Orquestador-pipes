@@ -24,7 +24,9 @@ import sys
 import urllib.parse
 import urllib.request
 import urllib.error
+import re # Importar re
 
+# --- (El resto de las variables de entorno y funciones iniciales permanecen igual) ---
 
 CI_COMMIT_BRANCH = os.getenv("CI_COMMIT_BRANCH", "").strip()
 CI_PROJECT_ID = os.getenv("CI_PROJECT_ID", "").strip()
@@ -225,7 +227,6 @@ def _sanitize_job_name(name):
     Convierte un nombre de proyecto en un nombre de job valido para GitLab CI.
     Solo letras, numeros y guiones. Max 63 caracteres.
     """
-    import re
     name = str(name).lower().strip()
     name = re.sub(r"[^a-z0-9-]+", "-", name)
     name = name.strip("-")[:63]
@@ -255,6 +256,9 @@ def _build_proyecto_jobs(proyecto, sala, pendientes_file):
     jobs_text = ""
     job_names = []
 
+    # MODIFICACION: Definir el stage por sala
+    stage_name = f"proyectos-sala-{sala.lower()}"
+
     for cluster in clusters:
         cluster_job_name = str(
             cluster.get("name_job", f"deploy-{sala.lower()}")
@@ -268,9 +272,9 @@ def _build_proyecto_jobs(proyecto, sala, pendientes_file):
 
         jobs_text += f"""
 {unique_job_name}:
-  stage: proyectos
+  stage: {stage_name}
   needs:
-    - job: launch-pipeline
+    - job: trigger-sala-{sala.lower()}
   image:
     name: {IMAGE}
   when: on_success
@@ -300,46 +304,40 @@ def _build_proyecto_jobs(proyecto, sala, pendientes_file):
 def _build_production_child(pendientes_file, reportes_dir_branch):
     """
     Genera production-child.yml con:
-      - launch-pipeline (manual, punto de entrada)
-      - un job de deploy real por cada cluster de cada proyecto,
-        en sala_a y sala_b (needs: launch-pipeline), SIN trigger anidado
-      - reports-status-prod (manual)
+      - Dos stages separados: proyectos-sala-a y proyectos-sala-b.
+      - Dos triggers manuales separados: trigger-sala-a y trigger-sala-b.
+      - Cada job de deploy depende del trigger de su sala correspondiente.
     """
     datos = _load_datos_ejecucion()
     main_section = datos.get("main", {})
 
-    deploy_jobs_text = ""
-    all_job_names = []
+    sala_a_jobs_text = ""
+    sala_b_jobs_text = ""
+    sala_a_job_names = []
+    sala_b_job_names = []
 
-    for sala_key, sala_label in [("sala_a", "A"), ("sala_b", "B")]:
-        proyectos = main_section.get(sala_key, [])
-        if not isinstance(proyectos, list):
-            continue
-        for proyecto in proyectos:
-            jobs_text, job_names = _build_proyecto_jobs(
-                proyecto, sala_label, pendientes_file
-            )
-            deploy_jobs_text += jobs_text
-            all_job_names.extend(job_names)
+    # Generar jobs para Sala A
+    proyectos_a = main_section.get("sala_a", [])
+    if not isinstance(proyectos_a, list):
+        proyectos_a = []
+    for proyecto in proyectos_a:
+        jobs_text, job_names = _build_proyecto_jobs(proyecto, "A", pendientes_file)
+        sala_a_jobs_text += jobs_text
+        sala_a_job_names.extend(job_names)
 
+    # Generar jobs para Sala B
+    proyectos_b = main_section.get("sala_b", [])
+    if not isinstance(proyectos_b, list):
+        proyectos_b = []
+    for proyecto in proyectos_b:
+        jobs_text, job_names = _build_proyecto_jobs(proyecto, "B", pendientes_file)
+        sala_b_jobs_text += jobs_text
+        sala_b_job_names.extend(job_names)
+
+    all_job_names = sala_a_job_names + sala_b_job_names
     n_proyectos = len(all_job_names)
 
-    if not all_job_names:
-        deploy_jobs_text = """
-noop:
-  stage: proyectos
-  needs:
-    - job: launch-pipeline
-  script:
-    - echo 'Sin proyectos en datos_ejecucion.json'
-"""
-        report_needs = ["noop"]
-    else:
-        report_needs = all_job_names
-
-    needs_blocks = "".join(
-        f"    - job: {j}\n      optional: true\n" for j in report_needs
-    )
+    report_needs_blocks = "".join(f"    - job: {j}\n      optional: true\n" for j in all_job_names) if all_job_names else ""
 
     return f"""# Child pipeline de PRODUCCION generado dinamicamente
 # Rama    : {CI_COMMIT_BRANCH}
@@ -347,22 +345,36 @@ noop:
 
 stages:
   - launch
-  - proyectos
+  - proyectos-sala-a
+  - proyectos-sala-b
   - reports
 
 # ─────────────────────────────────────────
-# STAGE: launch
+# STAGE: launch (Triggers manuales por sala)
 # ─────────────────────────────────────────
 
-launch-pipeline:
+trigger-sala-a:
   stage: launch
-  image:
-    name: {IMAGE}
   when: manual
   script:
-    - 'echo "Iniciando despliegue productivo"'
-    - 'echo "Jobs deploy: {n_proyectos}"'
-{deploy_jobs_text}
+    - 'echo "Iniciando despliegue en Sala A..."'
+    - 'echo "Proyectos a desplegar: {len(sala_a_job_names)}"'
+
+trigger-sala-b:
+  stage: launch
+  when: manual
+  script:
+    - 'echo "Iniciando despliegue en Sala B..."'
+    - 'echo "Proyectos a desplegar: {len(sala_b_job_names)}"'
+
+# ─────────────────────────────────────────
+# STAGE: proyectos-sala-a
+# ─────────────────────────────────────────
+{sala_a_jobs_text or ''}
+# ─────────────────────────────────────────
+# STAGE: proyectos-sala-b
+# ─────────────────────────────────────────
+{sala_b_jobs_text or ''}
 # ─────────────────────────────────────────
 # STAGE: reports
 # ─────────────────────────────────────────
@@ -372,7 +384,8 @@ reports-status-prod:
   image:
     name: {IMAGE}
   needs:
-{needs_blocks}  when: manual
+{report_needs_blocks or "    []"}
+  when: manual
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
@@ -541,3 +554,4 @@ rerun-pendings:
 
 if __name__ == "__main__":
     main()
+
