@@ -12,9 +12,8 @@ En rama dev:
 
 En rama main:
   - Genera adicionalmente el child pipeline de produccion (production-child.yml)
-  - El child de produccion contiene trigger-sala-a y trigger-sala-b
-  - Sala A: jobs deploy-prd* que NO terminan en 'b'
-  - Sala B: jobs deploy-prd* que terminan en 'b'
+  - El child de produccion contiene un unico trigger manual 'launch-pipeline'.
+  - Los jobs se separan visualmente en stages 'proyectos-sala-a' y 'proyectos-sala-b'.
 """
 
 import json
@@ -24,7 +23,7 @@ import sys
 import urllib.parse
 import urllib.request
 import urllib.error
-import re # Importar re
+import re
 
 # --- (El resto de las variables de entorno y funciones iniciales permanecen igual) ---
 
@@ -241,8 +240,7 @@ def _indent(text, spaces=4):
 
 def _build_proyecto_jobs(proyecto, sala, pendientes_file):
     """
-    Genera los jobs de deploy reales para un proyecto, directamente
-    dentro de production-child.yml (sin trigger/include anidado).
+    Genera los jobs de deploy reales para un proyecto.
     Retorna (texto_yaml, lista_nombres_de_jobs).
     """
     clusters = proyecto.get("clusters", [])
@@ -256,7 +254,7 @@ def _build_proyecto_jobs(proyecto, sala, pendientes_file):
     jobs_text = ""
     job_names = []
 
-    # MODIFICACION: Definir el stage por sala
+    # Se asigna el job al stage de su sala correspondiente
     stage_name = f"proyectos-sala-{sala.lower()}"
 
     for cluster in clusters:
@@ -274,11 +272,12 @@ def _build_proyecto_jobs(proyecto, sala, pendientes_file):
 {unique_job_name}:
   stage: {stage_name}
   needs:
-    - job: trigger-sala-{sala.lower()}
+    - job: launch-pipeline
+      artifacts: false
   image:
     name: {IMAGE}
   when: on_success
-  allow_failure: false
+  allow_failure: true # Permitir que fallos individuales no detengan toda la sala
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
@@ -301,43 +300,35 @@ def _build_proyecto_jobs(proyecto, sala, pendientes_file):
 
     return jobs_text, job_names
 
+
 def _build_production_child(pendientes_file, reportes_dir_branch):
     """
-    Genera production-child.yml con:
-      - Dos stages separados: proyectos-sala-a y proyectos-sala-b.
-      - Dos triggers manuales separados: trigger-sala-a y trigger-sala-b.
-      - Cada job de deploy depende del trigger de su sala correspondiente.
+    Genera production-child.yml con un unico punto de entrada manual
+    y stages separados para cada sala.
     """
     datos = _load_datos_ejecucion()
     main_section = datos.get("main", {})
 
-    sala_a_jobs_text = ""
-    sala_b_jobs_text = ""
-    sala_a_job_names = []
-    sala_b_job_names = []
-
-    # Generar jobs para Sala A
+    sala_a_jobs_text, sala_a_job_names = "", []
     proyectos_a = main_section.get("sala_a", [])
-    if not isinstance(proyectos_a, list):
-        proyectos_a = []
-    for proyecto in proyectos_a:
-        jobs_text, job_names = _build_proyecto_jobs(proyecto, "A", pendientes_file)
-        sala_a_jobs_text += jobs_text
-        sala_a_job_names.extend(job_names)
+    if isinstance(proyectos_a, list):
+        for proyecto in proyectos_a:
+            jobs_text, job_names = _build_proyecto_jobs(proyecto, "A", pendientes_file)
+            sala_a_jobs_text += jobs_text
+            sala_a_job_names.extend(job_names)
 
-    # Generar jobs para Sala B
+    sala_b_jobs_text, sala_b_job_names = "", []
     proyectos_b = main_section.get("sala_b", [])
-    if not isinstance(proyectos_b, list):
-        proyectos_b = []
-    for proyecto in proyectos_b:
-        jobs_text, job_names = _build_proyecto_jobs(proyecto, "B", pendientes_file)
-        sala_b_jobs_text += jobs_text
-        sala_b_job_names.extend(job_names)
+    if isinstance(proyectos_b, list):
+        for proyecto in proyectos_b:
+            jobs_text, job_names = _build_proyecto_jobs(proyecto, "B", pendientes_file)
+            sala_b_jobs_text += jobs_text
+            sala_b_job_names.extend(job_names)
 
     all_job_names = sala_a_job_names + sala_b_job_names
     n_proyectos = len(all_job_names)
 
-    report_needs_blocks = "".join(f"    - job: {j}\n      optional: true\n" for j in all_job_names) if all_job_names else ""
+    report_needs_blocks = "".join(f"    - job: {j}\n      optional: true\n" for j in all_job_names) if all_job_names else "    []"
 
     return f"""# Child pipeline de PRODUCCION generado dinamicamente
 # Rama    : {CI_COMMIT_BRANCH}
@@ -350,22 +341,16 @@ stages:
   - reports
 
 # ─────────────────────────────────────────
-# STAGE: launch (Triggers manuales por sala)
+# STAGE: launch (Punto de entrada unico)
 # ─────────────────────────────────────────
 
-trigger-sala-a:
+launch-pipeline:
   stage: launch
   when: manual
   script:
-    - 'echo "Iniciando despliegue en Sala A..."'
-    - 'echo "Proyectos a desplegar: {len(sala_a_job_names)}"'
-
-trigger-sala-b:
-  stage: launch
-  when: manual
-  script:
-    - 'echo "Iniciando despliegue en Sala B..."'
-    - 'echo "Proyectos a desplegar: {len(sala_b_job_names)}"'
+    - 'echo "Iniciando despliegue productivo para todas las salas..."'
+    - 'echo "Proyectos Sala A: {len(sala_a_job_names)}"'
+    - 'echo "Proyectos Sala B: {len(sala_b_job_names)}"'
 
 # ─────────────────────────────────────────
 # STAGE: proyectos-sala-a
@@ -384,7 +369,7 @@ reports-status-prod:
   image:
     name: {IMAGE}
   needs:
-{report_needs_blocks or "    []"}
+{report_needs_blocks}
   when: manual
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
@@ -398,6 +383,7 @@ reports-status-prod:
   script:
     - python3 scripts/generar_reporte_status.py
 """
+
 def main():
     if not CI_COMMIT_BRANCH:
         fail("CI_COMMIT_BRANCH esta vacio")
@@ -554,4 +540,3 @@ rerun-pendings:
 
 if __name__ == "__main__":
     main()
-
