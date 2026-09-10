@@ -55,6 +55,7 @@ build:
 
 generate-run-job:
   stage: build
+  when: manual
   image:
     name: quay.ocp.banorte.com/base/helm:git
   needs:
