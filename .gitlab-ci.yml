@@ -24,7 +24,8 @@ variables:
 # ─────────────────────────────────────────
 
 sync-config:
-  tags: ["mca-runner"]
+  tags:
+  - mca-runner
   stage: build
   image:
     name: quay.ocp.banorte.com/base/helm:git
@@ -39,7 +40,8 @@ sync-config:
     - echo "si"
 
 build:
-  tags: ["mca-runner"]
+  tags:
+  - mca-runner
   stage: build
   image:
     name: quay.ocp.banorte.com/base/helm:git
@@ -56,7 +58,8 @@ build:
     - echo "si"
 
 generate-run-job:
-  tags: ["mca-runner"]
+  tags:
+  - mca-runner
   stage: build
   when: manual
   image:
@@ -85,7 +88,8 @@ generate-run-job:
 # ─────────────────────────────────────────
 
 trigger-run-environment:
-  tags: ["mca-runner"]
+  tags:
+  - mca-runner
   stage: run
   needs:
     - job: generate-run-job
@@ -115,7 +119,8 @@ trigger-run-environment:
 
 trigger-production:
   stage: run
-  tags: ["mca-runner"]
+  tags:
+  - mca-runner
   needs:
     - job: generate-run-job
       artifacts: true
