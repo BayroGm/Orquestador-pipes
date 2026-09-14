@@ -117,8 +117,6 @@ trigger-run-environment:
 
 trigger-production:
   stage: run
-  tags:
-  - mca-runner
   needs:
     - job: generate-run-job
       artifacts: true
