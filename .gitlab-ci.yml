@@ -24,8 +24,6 @@ variables:
 # ─────────────────────────────────────────
 
 sync-config:
-  tags:
-  - mca-runner
   stage: build
   image:
     name: quay.ocp.banorte.com/base/helm:git
@@ -40,8 +38,6 @@ sync-config:
     - echo "si"
 
 build:
-  tags:
-  - mca-runner
   stage: build
   image:
     name: quay.ocp.banorte.com/base/helm:git
@@ -58,8 +54,6 @@ build:
     - echo "si"
 
 generate-run-job:
-  tags:
-  - mca-runner
   stage: build
   when: manual
   image:
