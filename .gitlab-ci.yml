@@ -88,8 +88,6 @@ generate-run-job:
 # ─────────────────────────────────────────
 
 trigger-run-environment:
-  tags:
-  - mca-runner
   stage: run
   needs:
     - job: generate-run-job
