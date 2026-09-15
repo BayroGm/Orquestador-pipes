@@ -8,11 +8,16 @@ spec:
       type: boolean
       default: false
     FolioCambo:     # Mandatory string input
-      rules:        
-        - if: $[[ inputs.FolioCambo ]] == 'CHG000000'
-          default: null
       description: "Define el control de cambio"
-      
+      default: default
+       
+    projects:
+      type: array
+      description: "Lista de proyectos a procesar (ejemplo: [\"backend\", \"frontend\"])"
+      default:
+        - "mi-grupo/backend"
+        - "mi-grupo/frontend"
+
 
 ---
 
@@ -145,3 +150,5 @@ trigger-production:
       - artifact: production-child.yml
         job: generate-run-job
     strategy: depend
+
+
