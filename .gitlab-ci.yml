@@ -1,3 +1,9 @@
+spec:
+  inputs:
+    proyectos:    # Mandatory input that must match one of the options
+      options: ['xx', 'xxxx', 'xxxxxx']
+---
+
 stages:
   - build
   - run
@@ -22,6 +28,8 @@ variables:
 # ─────────────────────────────────────────
 # STAGE: build
 # ─────────────────────────────────────────
+
+
 
 sync-config:
   stage: build
