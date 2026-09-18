@@ -101,12 +101,18 @@ stages:
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
     PENDIENTES_FILE: "{pendientes_file}"
+    REPORTES_DIR: "{REPORTES_DIR}"
     GIT_SSL_NO_VERIFY: "true"
     TARGET_BRANCH: "{CI_COMMIT_BRANCH}"
   script:
     - python3 --version
     - git --version
     - python3 scripts/ejecucion_ambientes_prev.py
+  artifacts:
+    when: always
+    expire_in: 7 days
+    paths:
+      - {reportes_dir_branch}/mapa_ejecucion.json
 
 rerun-pendings:
   stage: run

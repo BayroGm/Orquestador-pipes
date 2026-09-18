@@ -564,10 +564,35 @@ def build_pending_entry(project_id,branch,pipeline_url,status,motivo):
         "motivo": safe_string(motivo)
     }
 
+def build_launched_pipeline_entry(
+    project_id,
+    project_name,
+    project_path,
+    environment,
+    branch,
+    pipeline_info
+):
+    return {
+        "project_id": safe_string(project_id),
+        "project_name": safe_string(project_name),
+        "project_path": safe_string(project_path),
+        "environment": safe_string(environment),
+        "branch": safe_string(branch),
+        "pipeline_id": safe_string(pipeline_info.get("pipeline_id")),
+        "pipeline_url": safe_string(pipeline_info.get("pipeline_url")),
+        "pipeline_status": safe_string(pipeline_info.get("status")),
+        "orchestrator_pipeline_id": safe_string(
+            os.getenv("CI_PIPELINE_ID")
+        ),
+        "orchestrator_job_id": safe_string(
+            os.getenv("CI_JOB_ID")
+        )
+    }
+
 
 def ejecutar_prev_enviroments(data):
     prev_enviroments = data.get("prev_enviroments", [])
-
+    
     if not isinstance(prev_enviroments, list):
         fail("La propiedad prev_enviroments no es una lista")
 
@@ -577,7 +602,7 @@ def ejecutar_prev_enviroments(data):
     ft_branches_encontradas = 0
 
     pendientes = []
-
+    pipelines_lanzados = []
     for project_item in prev_enviroments:
         project_id = safe_string(project_item.get("id"))
         project_name = safe_string(project_item.get("name"))
@@ -685,6 +710,17 @@ def ejecutar_prev_enviroments(data):
 
                     if pipeline_info["created"]:
                         pipelines_ejecutados += 1
+
+                        pipelines_lanzados.append(
+                            build_launched_pipeline_entry(
+                                project_id=project_id,
+                                project_name=project_name,
+                                project_path=project_path,
+                                environment=environment,
+                                branch=ft_branch,
+                                pipeline_info=pipeline_info
+                            )
+                        )
                     else:
                         pendientes.append(
                             build_pending_entry(
@@ -695,6 +731,7 @@ def ejecutar_prev_enviroments(data):
                                 pipeline_info["motivo"]
                             )
                         )
+                    
 
                     new_releases.append(
                         build_release_entry(
@@ -713,6 +750,17 @@ def ejecutar_prev_enviroments(data):
 
             if pipeline_info["created"]:
                 pipelines_ejecutados += 1
+
+                pipelines_lanzados.append(
+                    build_launched_pipeline_entry(
+                        project_id=project_id,
+                        project_name=project_name,
+                        project_path=project_path,
+                        environment=environment,
+                        branch=branch,
+                        pipeline_info=pipeline_info
+                    )
+                )
             else:
                 pendientes.append(
                     build_pending_entry(
@@ -757,7 +805,54 @@ def ejecutar_prev_enviroments(data):
     print(f"Pipelines ejecutados: {pipelines_ejecutados}")
     print(f"Pipelines pendientes: {len(pendientes)}")
 
-    return data, pendientes
+    return data, pendientes, pipelines_lanzados
+
+
+
+def save_mapa_ejecucion(pipelines_lanzados):
+    reportes_dir = os.getenv("REPORTES_DIR", "reportes").strip()
+    environment = TARGET_BRANCH or os.getenv(
+        "CI_COMMIT_BRANCH",
+        ""
+    ).strip()
+
+    mapa_dir = os.path.join(reportes_dir, environment)
+    os.makedirs(mapa_dir, exist_ok=True)
+
+    mapa_data = {
+        "orchestrator_pipeline_id": safe_string(
+            os.getenv("CI_PIPELINE_ID")
+        ),
+        "orchestrator_job_id": safe_string(
+            os.getenv("CI_JOB_ID")
+        ),
+        "environment": safe_string(environment),
+        "created_at": datetime.now().isoformat(),
+        "projects": pipelines_lanzados
+    }
+
+    ruta_mapa = os.path.join(
+        mapa_dir,
+        "mapa_ejecucion.json"
+    )
+
+    with open(ruta_mapa, "w", encoding="utf-8") as file:
+        json.dump(
+            mapa_data,
+            file,
+            indent=2,
+            ensure_ascii=False
+        )
+        file.write("\n")
+
+    print("")
+    print("====================================")
+    print("Mapa de ejecucion generado")
+    print("====================================")
+    print(f"Ruta: {ruta_mapa}")
+    print(f"Pipelines registrados: {len(pipelines_lanzados)}")
+
+    return ruta_mapa
 
 def commit_and_push():
     print("")
@@ -831,6 +926,7 @@ def commit_and_push():
     return True
 
 
+
 def main():
     validate_env()
 
@@ -850,11 +946,15 @@ def main():
 
     data = load_datos_ejecucion()
 
-    data, pendientes = ejecutar_prev_enviroments(data)
+    data, pendientes, pipelines_lanzados = ejecutar_prev_enviroments(
+        data
+    )
 
     save_datos_ejecucion(data)
 
     save_ejecuciones_pendientes(pendientes)
+
+    save_mapa_ejecucion(pipelines_lanzados)
 
     commit_and_push()
 
