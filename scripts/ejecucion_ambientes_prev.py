@@ -492,11 +492,6 @@ def get_project_name_from_group():
 
 
 def save_ejecuciones_pendientes(pendientes):
-    print("")
-    print("====================================")
-    print("Pipelines lanzados")
-    print("====================================")
-    print(json.dumps(pipelines_lanzados, indent=2))
     pendientes_path = get_pendientes_path()
 
     payload = {
@@ -874,6 +869,11 @@ def main():
     data = load_datos_ejecucion()
 
     data, pendientes, pipelines_lanzados = ejecutar_prev_enviroments(data)
+    print("")
+    print("====================================")
+    print("Pipelines lanzados")
+    print("====================================")
+    print(json.dumps(pipelines_lanzados, indent=2))
 
     save_datos_ejecucion(data)
 
