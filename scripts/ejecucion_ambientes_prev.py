@@ -492,6 +492,11 @@ def get_project_name_from_group():
 
 
 def save_ejecuciones_pendientes(pendientes):
+    print("")
+    print("====================================")
+    print("Pipelines lanzados")
+    print("====================================")
+    print(json.dumps(pipelines_lanzados, indent=2))
     pendientes_path = get_pendientes_path()
 
     payload = {
@@ -564,8 +569,10 @@ def build_pending_entry(project_id,branch,pipeline_url,status,motivo):
         "motivo": safe_string(motivo)
     }
 
-pipelines_lanzados = []
+
 def ejecutar_prev_enviroments(data):
+    pendientes = []
+    pipelines_lanzados = []
     prev_enviroments = data.get("prev_enviroments", [])
 
     if not isinstance(prev_enviroments, list):
@@ -685,6 +692,14 @@ def ejecutar_prev_enviroments(data):
 
                     if pipeline_info["created"]:
                         pipelines_ejecutados += 1
+
+                        pipelines_lanzados.append({
+                            "project_id": project_id,
+                            "project_name": project_name,
+                            "branch": ft_branch,
+                            "pipeline_id": pipeline_info["pipeline_id"],
+                            "pipeline_url": pipeline_info["pipeline_url"]
+                        })
                     else:
                         pendientes.append(
                             build_pending_entry(
@@ -713,6 +728,14 @@ def ejecutar_prev_enviroments(data):
 
             if pipeline_info["created"]:
                 pipelines_ejecutados += 1
+
+                pipelines_lanzados.append({
+                    "project_id": project_id,
+                    "project_name": project_name,
+                    "branch": branch,
+                    "pipeline_id": pipeline_info["pipeline_id"],
+                    "pipeline_url": pipeline_info["pipeline_url"]
+                })
             else:
                 pendientes.append(
                     build_pending_entry(
@@ -757,7 +780,7 @@ def ejecutar_prev_enviroments(data):
     print(f"Pipelines ejecutados: {pipelines_ejecutados}")
     print(f"Pipelines pendientes: {len(pendientes)}")
 
-    return data, pendientes
+    return data, pendientes, pipelines_lanzados
 
 def commit_and_push():
     print("")
@@ -850,7 +873,7 @@ def main():
 
     data = load_datos_ejecucion()
 
-    data, pendientes = ejecutar_prev_enviroments(data)
+    data, pendientes, pipelines_lanzados = ejecutar_prev_enviroments(data)
 
     save_datos_ejecucion(data)
 
