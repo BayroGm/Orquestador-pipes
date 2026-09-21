@@ -13,6 +13,7 @@ from datetime import datetime
 
 
 ACCESS_TOKEN = os.getenv("ACCESS_TOKEN", "").strip()
+REPORTES_DIR = os.getenv("REPORTES_DIR", "reportes").strip()
 CI_API_V4_URL = os.getenv("CI_API_V4_URL", "").strip().rstrip("/")
 
 GROUP_ID_SEARCH = os.getenv("GROUP_ID_SEARCH", "").strip()
@@ -777,6 +778,38 @@ def ejecutar_prev_enviroments(data):
 
     return data, pendientes, pipelines_lanzados
 
+def save_mapa_ejecucion(pipelines_lanzados):
+
+    reportes_dir = os.path.join(
+        CLONE_DIR,
+        REPORTES_DIR,
+        TARGET_BRANCH
+    )
+
+    os.makedirs(reportes_dir, exist_ok=True)
+
+    file_path = os.path.join(
+        reportes_dir,
+        "mapa_ejecucion.json"
+    )
+
+    with open(
+        file_path,
+        "w",
+        encoding="utf-8"
+    ) as file:
+        json.dump(
+            {
+                "pipelines": pipelines_lanzados
+            },
+            file,
+            indent=2,
+            ensure_ascii=False
+        )
+
+    print(f"Mapa generado: {file_path}")
+
+
 def commit_and_push():
     print("")
     print("====================================")
@@ -801,6 +834,12 @@ def commit_and_push():
     files_to_add = [
         os.path.join(DATOS_EJECUCION_DIR, DATOS_EJECUCION_FILE),
         PENDIENTES_FILE
+    ]
+
+    files_to_add = [
+    os.path.join(DATOS_EJECUCION_DIR, DATOS_EJECUCION_FILE),
+    PENDIENTES_FILE,
+    f"{REPORTES_DIR}/{TARGET_BRANCH}/mapa_ejecucion.json"
     ]
 
     run_command(
@@ -878,7 +917,7 @@ def main():
     save_datos_ejecucion(data)
 
     save_ejecuciones_pendientes(pendientes)
-
+    save_mapa_ejecucion(pipelines_lanzados)
     commit_and_push()
 
 
