@@ -839,7 +839,7 @@ def commit_and_push():
     files_to_add = [
     os.path.join(DATOS_EJECUCION_DIR, DATOS_EJECUCION_FILE),
     PENDIENTES_FILE,
-    f"{REPORTES_DIR}/{TARGET_BRANCH}/mapa_ejecucion.json"
+    f"pendientes/{TARGET_BRANCH}/mapa_ejecucion.json"
     ]
 
     run_command(
