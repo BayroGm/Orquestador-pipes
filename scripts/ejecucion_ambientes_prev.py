@@ -564,7 +564,7 @@ def build_pending_entry(project_id,branch,pipeline_url,status,motivo):
         "motivo": safe_string(motivo)
     }
 
-
+pipelines_lanzados = []
 def ejecutar_prev_enviroments(data):
     prev_enviroments = data.get("prev_enviroments", [])
 
