@@ -781,9 +781,9 @@ def ejecutar_prev_enviroments(data):
 def save_mapa_ejecucion(pipelines_lanzados):
 
     reportes_dir = os.path.join(
-        CLONE_DIR,
-        REPORTES_DIR,
-        TARGET_BRANCH
+    CLONE_DIR,
+    "pendientes",
+    TARGET_BRANCH
     )
 
     os.makedirs(reportes_dir, exist_ok=True)
