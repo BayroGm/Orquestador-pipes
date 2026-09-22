@@ -1,3 +1,8 @@
+default:
+  tags:
+    - qro
+
+
 spec:
   inputs:
     proyectos:    # Mandatory input that must match one of the options
