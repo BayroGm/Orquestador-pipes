@@ -1,30 +1,5 @@
-default:
-  tags:
-    - qro
-
-
-spec:
-  inputs:
-    proyectos:    # Mandatory input that must match one of the options
-      options: ['Proyecto-1', 'Proyecto-2', 'Proyecto-3']
-      default: 'Proyecto-1'
-      description: 'Lista De Proyectos a Ejecutar'
-    GIR: # Optional boolean input with a default value when not provided
-      type: boolean
-      default: false
-    FolioCambo:     # Mandatory string input
-      description: "Define el control de cambio"
-      default: default
-       
-    projects:
-      type: array
-      description: "Lista de proyectos a procesar (ejemplo: [\"backend\", \"frontend\"])"
-      default:
-        - "mi-grupo/backend"
-        - "mi-grupo/frontend"
-
-
----
+default: 
+  tags: ["qro"]
 
 stages:
   - build
