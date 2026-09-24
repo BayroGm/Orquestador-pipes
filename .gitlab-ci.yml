@@ -18,11 +18,6 @@
 #   preparar-grupos-gir      (AUTOMATICO) -> arma/actualiza grupos en
 #                             datos_orquestador y comenta en el MR.
 #
-#   ejecutar-grupos-gir      (MANUAL) -> reconciliacion: revisa MRs
-#                             individuales, detecta merges, reintenta
-#                             fallidos. Se puede correr las veces que
-#                             haga falta MIENTRAS EL MR SIGUE ABIERTO.
-#
 #   comenzar-ejecucion       (MANUAL) -> genera un job por cada grupo
 #                             de la campania.
 #   trigger-ejecucion-grupos (AUTOMATICO, tras comenzar-ejecucion) ->
@@ -30,7 +25,10 @@
 #                             generado (uno por grupo) borra/recrea la
 #                             rama golden-image-refresh de cada proyecto
 #                             de ese grupo (en SUS PROPIOS repos) y
-#                             dispara su pipeline GIR.
+#                             dispara su pipeline GIR. Todos comparten
+#                             el mismo resource_group, por lo que
+#                             GitLab los ejecuta EN COLA (uno a la vez,
+#                             por grupo), nunca en paralelo.
 #
 # El merge del MR (golden-image-refresh -> golden-image-refresh-aux) NO
 # tiene ninguna regla asociada en este archivo: es puramente el cierre
@@ -43,7 +41,6 @@ default:
 
 stages:
   - preparar
-  - ejecutar
   - ejecutar-grupos
 
 variables:
@@ -93,24 +90,6 @@ preparar-grupos-gir:
   script:
     - python3 --version
     - python3 scripts/gir_preparar_grupos.py
-
-# ─────────────────────────────────────────
-# STAGE: ejecutar (MANUAL)
-# Reconciliacion: revisa MRs individuales, detecta merges, reintenta
-# fallidos. Se puede correr las veces que haga falta mientras el MR
-# de campania sigue abierto (no depende de que se mergee).
-# ─────────────────────────────────────────
-
-ejecutar-grupos-gir:
-  stage: ejecutar
-  image:
-    name: quay.ocp.banorte.com/base/helm:git
-  needs: ["preparar-grupos-gir"]
-  when: manual
-  allow_failure: false
-  script:
-    - python3 --version
-    - python3 scripts/gir_ejecutar_grupos.py
 
 # ─────────────────────────────────────────
 # STAGE: ejecutar-grupos (MANUAL)

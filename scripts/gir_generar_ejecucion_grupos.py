@@ -143,11 +143,33 @@ def resolve_gir_id():
 
 
 def build_child_yaml(gir_id, group_ids):
+    """
+    IMPORTANTE: un archivo de pipeline que no usa `rules:` en NINGUN
+    lado (ni a nivel workflow, ni a nivel job) cae en el comportamiento
+    legado `only: [branches, tags]`. Un child pipeline disparado via
+    `trigger:` NO es un pipeline de branch ni de tag, asi que si no
+    agregamos `rules:` explicitamente, GitLab excluye TODOS los jobs
+    generados y falla con:
+
+        "downstream pipeline can not be created, The resulting
+         pipeline would have been empty."
+
+    Por eso agregamos:
+      - un `workflow: rules: - when: always` a nivel de archivo, para
+        que la CREACION del pipeline nunca se bloquee.
+      - `rules: - when: on_success` en cada job generado, para que
+        cada uno se incluya normalmente (equivalente a no tener
+        restriccion, pero evitando el fallback legado).
+    """
     tags_yaml = "[" + ", ".join(f'"{t}"' for t in RUNNER_TAGS) + "]"
 
     lines = [
         f"# Child pipeline generado dinamicamente para {gir_id}",
         f"# Un job por cada grupo encontrado en ejecuciones-pendientes.json",
+        "",
+        "workflow:",
+        "  rules:",
+        "    - when: always",
         "",
         "default:",
         f"  tags: {tags_yaml}",
@@ -165,6 +187,8 @@ def build_child_yaml(gir_id, group_ids):
             "  image:",
             f"    name: {IMAGE}",
             f'  resource_group: "gir-datos-{gir_id}"',
+            "  rules:",
+            "    - when: on_success",
             "  variables:",
             f'    GIR_ID: "{gir_id}"',
             f'    ID_GROUP: "{group_id}"',
