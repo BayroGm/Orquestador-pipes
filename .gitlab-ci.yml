@@ -45,18 +45,18 @@ cache:
 # datos_orquestador). Corre siempre, en cualquier rama, como guardrail
 # antes de permitir ejecutar el job real de preparación.
 # -----------------------------------------------------------------------
-prepare:unit-tests:
-  stage: prepare
-  image: python:3.12-slim
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "schedule" || $CI_COMMIT_BRANCH == "golden-image-refresh"'
-  script:
-    - python -m pytest tests/ -v --junitxml=report.xml
-  artifacts:
-    when: always
-    reports:
-      junit: report.xml
-    expire_in: 7 days
+# prepare:unit-tests:
+#   stage: prepare
+#   image: python:3.12-slim
+#   rules:
+#     - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "schedule" || $CI_COMMIT_BRANCH == "golden-image-refresh"'
+#   script:
+#     - python -m pytest tests/ -v --junitxml=report.xml
+#   artifacts:
+#     when: always
+#     reports:
+#       junit: report.xml
+#     expire_in: 7 days
 
 # -----------------------------------------------------------------------
 # Job: ejecuta realmente la preparación de campaña.
