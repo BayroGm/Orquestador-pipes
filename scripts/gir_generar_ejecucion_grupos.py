@@ -3,10 +3,9 @@
 Pipeline GIR - job "comenzar-ejecucion" (MANUAL).
 
 Corre DENTRO del mismo pipeline de Merge Request que
-gir_preparar_grupos.py / gir_ejecutar_grupos.py (CI_PIPELINE_SOURCE ==
-"merge_request_event"), mientras el MR de campaña sigue ABIERTO. Es un
-job MANUAL, se puede correr las veces que haga falta sin necesidad de
-mergear el MR.
+gir_preparar_grupos.py (CI_PIPELINE_SOURCE == "merge_request_event"),
+mientras el MR de campaña sigue ABIERTO. Es un job MANUAL, se puede
+correr las veces que haga falta sin necesidad de mergear el MR.
 
 Que hace:
   1. Toma el MR desde las variables predefinidas de GitLab
@@ -17,18 +16,14 @@ Que hace:
      archivo YAML (ejecutar-grupos-child.yml), con:
        - variable ID_GROUP = ese group_id
        - variable GIR_ID   = el GIR_ID actual
-       - resource_group compartido entre todos los jobs generados, para
-         que GitLab los ENCOLE (uno a la vez) y asi nunca haya dos jobs
-         escribiendo al mismo tiempo el mismo ejecuciones-pendientes.json
-         (evita condiciones de carrera al hacer commit).
+       - resource_group compartido entre todos los jobs generados (y
+         tambien compartido con los jobs de aceptacion de merges del
+         pipeline GIR AUXILIAR), para que GitLab los ENCOLE (uno a la
+         vez) y asi nunca haya dos jobs escribiendo al mismo tiempo el
+         mismo ejecuciones-pendientes.json.
        - script: python3 scripts/gir_ejecutar_grupo.py
   4. Deja ese archivo como artifact para que el siguiente job
      ("trigger-ejecucion-grupos") lo dispare como child pipeline.
-
-Este script NO modifica ejecuciones-pendientes.json ni toca ningun
-proyecto de aplicacion: solo LEE y genera el YAML. El trabajo real
-(crear/recrear rama + disparar pipeline) ocurre en
-gir_ejecutar_grupo.py, uno por cada job generado.
 
 Solo libreria estandar.
 """
@@ -54,8 +49,6 @@ DATOS_ORQUESTADOR_PROJECT_ID = os.getenv("DATOS_ORQUESTADOR_PROJECT_ID", "").str
 DATOS_ORQUESTADOR_BRANCH = os.getenv("DATOS_ORQUESTADOR_BRANCH", "main").strip()
 GIR_DATA_DIR = os.getenv("GIR_DATA_DIR", "Golden-Image-Refresh").strip()
 
-# Imagen a usar en los jobs generados: por default, la misma imagen con
-# la que esta corriendo ESTE job (asi no hay que repetirla a mano).
 IMAGE = os.getenv("CI_JOB_IMAGE", "quay.ocp.banorte.com/base/helm:git").strip()
 RUNNER_TAGS = [t.strip() for t in os.getenv("GIR_RUNNER_TAGS", "qro").split(",") if t.strip()]
 
@@ -127,10 +120,7 @@ def resolve_gir_id():
     target_branch = os.getenv("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "").strip()
 
     if not mr_iid:
-        fail(
-            "Este job debe correr dentro del pipeline de Merge Request "
-            "(falta CI_MERGE_REQUEST_IID). Revisa las 'rules' en .gitlab-ci.yml."
-        )
+        fail("Este job debe correr dentro del pipeline de Merge Request (falta CI_MERGE_REQUEST_IID).")
 
     if source_branch != CAMPAIGN_SOURCE_BRANCH or target_branch != CAMPAIGN_TARGET_BRANCH:
         fail(
@@ -144,22 +134,12 @@ def resolve_gir_id():
 
 def build_child_yaml(gir_id, group_ids):
     """
-    IMPORTANTE: un archivo de pipeline que no usa `rules:` en NINGUN
-    lado (ni a nivel workflow, ni a nivel job) cae en el comportamiento
-    legado `only: [branches, tags]`. Un child pipeline disparado via
-    `trigger:` NO es un pipeline de branch ni de tag, asi que si no
-    agregamos `rules:` explicitamente, GitLab excluye TODOS los jobs
-    generados y falla con:
-
-        "downstream pipeline can not be created, The resulting
-         pipeline would have been empty."
-
-    Por eso agregamos:
-      - un `workflow: rules: - when: always` a nivel de archivo, para
-        que la CREACION del pipeline nunca se bloquee.
-      - `rules: - when: on_success` en cada job generado, para que
-        cada uno se incluya normalmente (equivalente a no tener
-        restriccion, pero evitando el fallback legado).
+    IMPORTANTE: un archivo de pipeline sin `rules:` en ningun lado cae
+    en el comportamiento legado only:[branches, tags]. Un child
+    pipeline via `trigger:` no cuenta como branch/tag pipeline, asi que
+    sin `rules:` explicito GitLab excluye TODOS los jobs generados
+    ("resulting pipeline would have been empty"). Por eso agregamos
+    workflow:rules a nivel de archivo y rules en cada job.
     """
     tags_yaml = "[" + ", ".join(f'"{t}"' for t in RUNNER_TAGS) + "]"
 

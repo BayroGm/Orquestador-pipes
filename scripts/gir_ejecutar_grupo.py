@@ -33,7 +33,10 @@ Todos ellos leen y escriben el MISMO archivo
 ejecuciones-pendientes.json en datos_orquestador. Para evitar que dos
 jobs se pisen al hacer commit, el .gitlab-ci.yml generado les asigna a
 TODOS el mismo `resource_group`, lo que hace que GitLab los ejecute de
-a uno a la vez (en cola), nunca en paralelo real.
+a uno a la vez (en cola), nunca en paralelo real. Este mismo
+resource_group tambien lo comparten los jobs del pipeline GIR
+AUXILIAR (aceptacion de merges), para serializar cualquier escritura
+sobre el archivo sin importar cual de los dos procesos este corriendo.
 
 NOTA: si vuelves a correr "comenzar-ejecucion" despues de que algunos
 proyectos del grupo ya se hayan fusionado (merged), este job los va a

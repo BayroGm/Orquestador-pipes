@@ -1,54 +1,39 @@
 # =============================================================================
-# Pipeline GIR (Golden Image Refresh)
+# Pipeline GIR (Golden Image Refresh) -- DOS pipelines separados por evento
 # =============================================================================
-# TODO el proceso vive DENTRO del pipeline de Merge Request, mientras el
-# MR de campania sigue ABIERTO:
 #
-#     source_branch : golden-image-refresh        (developer edita
-#                                                    Golden-Image-Refresh/gir.json
-#                                                    aqui, en la raiz de este repo)
-#     target_branch : golden-image-refresh-aux     (rama automatica; el
-#                                                    MERGE de este MR NO
-#                                                    dispara nada -- solo
-#                                                    cierra formalmente la
-#                                                    campania)
+# 1) PIPELINE "GIR": corre como pipeline de Merge Request
+#    (CI_PIPELINE_SOURCE == "merge_request_event"), mientras el MR de
+#    campania siga ABIERTO:
 #
-# Jobs (todos corren dentro de CI_PIPELINE_SOURCE == "merge_request_event"):
+#      source_branch : golden-image-refresh    (developer edita
+#                                                Golden-Image-Refresh/gir.json
+#                                                aqui, en la raiz de este repo)
+#      target_branch : golden-image-refresh-aux
 #
-#   preparar-grupos-gir           (AUTOMATICO) -> arma/actualiza grupos en
-#                                  datos_orquestador y comenta en el MR.
+#    Jobs visibles SOLO en este pipeline:
+#      preparar-grupos-gir       (AUTOMATICO)
+#      comenzar-ejecucion        (MANUAL)
+#      trigger-ejecucion-grupos  (AUTOMATICO, tras comenzar-ejecucion)
 #
-#   comenzar-ejecucion             (MANUAL) -> genera un job por cada grupo
-#   trigger-ejecucion-grupos       (AUTOMATICO, tras comenzar-ejecucion) ->
-#                                  dispara ese child pipeline. Cada job
-#                                  generado (uno por grupo) borra/recrea la
-#                                  rama golden-image-refresh de cada proyecto
-#                                  de ese grupo (en SUS PROPIOS repos) y
-#                                  dispara su pipeline GIR.
+# 2) PIPELINE "GIR AUXILIAR": corre como pipeline de PUSH
+#    (CI_PIPELINE_SOURCE == "push") sobre la rama golden-image-refresh-aux
+#    -- esto ocurre EXACTAMENTE cuando alguien mergea el MR de campania
+#    (el merge hace push a esa rama). Este pipeline verifica ademas que
+#    el commit actual corresponda al merge_commit_sha real de ese MR
+#    (ver gir_generar_aceptacion_grupos.py), para descartar cualquier
+#    push accidental.
 #
-#   comenzar-aceptacion-merges     (MANUAL) -> "PIPELINE GIR AUXILIAR".
-#   trigger-aceptacion-grupos      (AUTOMATICO, tras comenzar-aceptacion-merges)
-#                                  -> vuelve a consultar los grupos y genera
-#                                  un job por grupo. Cada job generado valida
-#                                  PRIMERO que todos los proyectos del grupo
-#                                  esten listos (pipeline root exitoso + MR
-#                                  mergeable); si alguno falla, imprime todos
-#                                  los proyectos con problema y termina con
-#                                  exit 1 SIN mergear nada de ese grupo. Si
-#                                  todos estan listos, aprueba y mergea cada
-#                                  MR individual.
+#    Jobs visibles SOLO en este pipeline:
+#      comenzar-aceptacion-merges (MANUAL, se puede re-correr las veces
+#                                  que haga falta sin necesitar un
+#                                  nuevo merge)
+#      trigger-aceptacion-grupos  (AUTOMATICO, tras comenzar-aceptacion-merges)
 #
-# El merge del MR (golden-image-refresh -> golden-image-refresh-aux) NO
-# tiene ninguna regla asociada en este archivo: es puramente el cierre
-# formal de la campania una vez que ya se ejecuto/acepto todo lo necesario
-# mientras el MR estaba abierto.
-#
-# IMPORTANTE (por que no hace falta una rama/rule aparte para golden-image-
-# refresh-aux): un push directo a esa rama (que es justo lo que ocurre al
-# hacer el merge) llega con CI_PIPELINE_SOURCE == "push", el cual NO
-# coincide con la condicion de abajo (que exige "merge_request_event").
-# Por lo tanto GitLab no crea NINGUN pipeline para ese push, y ninguno de
-# estos jobs corre en ese momento. Ver seccion ".gir_mr_condition" mas abajo.
+# Ambos pipelines comparten el mismo resource_group ("gir-datos-<GIR_ID>")
+# en los jobs generados dinamicamente por grupo, para serializar
+# cualquier escritura sobre ejecuciones-pendientes.json sin importar
+# cual de los dos procesos este corriendo.
 # =============================================================================
 
 default:
@@ -57,6 +42,7 @@ default:
 stages:
   - preparar
   - ejecutar-grupos
+  - aceptar-merges
 
 variables:
   # --- direccion oficial del MR de campania, en ESTE repositorio ---
@@ -82,18 +68,12 @@ variables:
   GIT_SSL_NO_VERIFY: "true"
 
 # =============================================================================
-# Ancla con la condicion oficial del MR de campania. Se usa TANTO en
-# workflow:rules (controla si se crea el pipeline completo) COMO en la
-# `rules:` de cada job individual (ver mas abajo).
-#
-# Tecnicamente, con workflow:rules ya bastaria (segun la documentacion de
-# GitLab: "Use workflow:rules to configure ALL jobs in a pipeline to run
-# in merge request pipelines" -- no hace falta repetirlo por job). Pero
-# se agrega TAMBIEN a nivel de job como buena practica defensiva: evita
-# ambiguedad si en el futuro se agrega algun job sin rules, o si cambia
-# alguna configuracion del proyecto (por ejemplo, si alguien habilita
-# tambien "branch pipelines" a nivel de proyecto). El anchor evita
-# repetir la condicion 5 veces.
+# Anclas con las 2 condiciones oficiales (una por cada uno de los 2
+# pipelines). Se usan tanto en workflow:rules (controla que pipelines
+# se crean) como en la `rules:` de cada job individual (defensa extra:
+# segun la documentacion de GitLab, con workflow:rules ya bastaria para
+# restringir TODOS los jobs, pero reforzarlo tambien por job evita
+# ambiguedad ante cambios futuros).
 # =============================================================================
 
 .gir_mr_condition: &gir_mr_condition >-
@@ -101,19 +81,26 @@ variables:
   $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == $CAMPAIGN_SOURCE_BRANCH &&
   $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CAMPAIGN_TARGET_BRANCH
 
-# Solo se crea pipeline para el MR de campania real
-# (golden-image-refresh -> golden-image-refresh-aux). Cualquier otro
-# push o MR en este repo no genera pipeline.
+.gir_aux_condition: &gir_aux_condition >-
+  $CI_PIPELINE_SOURCE == "push" &&
+  $CI_COMMIT_BRANCH == $CAMPAIGN_TARGET_BRANCH
+
+# Solo se crea pipeline para:
+#   a) el MR de campania real (golden-image-refresh -> golden-image-refresh-aux), o
+#   b) un push a golden-image-refresh-aux (el que ocurre al mergear ese MR).
+# Cualquier otro evento en este repo no genera ningun pipeline.
 workflow:
   rules:
     - if: *gir_mr_condition
+    - if: *gir_aux_condition
 
-# ─────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────
+# PIPELINE "GIR" -- solo corre como pipeline de Merge Request
+# ─────────────────────────────────────────────────────────────
+
 # STAGE: preparar (AUTOMATICO)
 # Arma/actualiza los grupos en datos_orquestador y comenta en el MR.
 # Nunca toca proyectos de aplicacion.
-# ─────────────────────────────────────────
-
 preparar-grupos-gir:
   stage: preparar
   image:
@@ -124,7 +111,6 @@ preparar-grupos-gir:
     - python3 --version
     - python3 scripts/gir_preparar_grupos.py
 
-# ─────────────────────────────────────────
 # STAGE: ejecutar-grupos (MANUAL) -- disparo de pipelines GIR
 # "comenzar-ejecucion": genera un job por cada grupo de la campania
 # (ejecuciones-pendientes.json), y lo deja como artifact.
@@ -136,8 +122,6 @@ preparar-grupos-gir:
 # de esa aplicacion) y dispara su pipeline GIR. Todos comparten el
 # mismo resource_group para que GitLab los ejecute en cola (uno a la
 # vez) y nunca se pisen al escribir ejecuciones-pendientes.json.
-# ─────────────────────────────────────────
-
 comenzar-ejecucion:
   stage: ejecutar-grupos
   image:
@@ -168,8 +152,14 @@ trigger-ejecucion-grupos:
         job: comenzar-ejecucion
     strategy: depend
 
-# ─────────────────────────────────────────
-# STAGE: ejecutar-grupos (MANUAL) -- "PIPELINE GIR AUXILIAR"
+# ─────────────────────────────────────────────────────────────
+# PIPELINE "GIR AUXILIAR" -- solo corre como pipeline de push sobre
+# golden-image-refresh-aux (justo lo que ocurre al mergear el MR de
+# campania). NO aparece dentro del pipeline de Merge Request.
+# ─────────────────────────────────────────────────────────────
+
+# STAGE: aceptar-merges (MANUAL, se puede re-correr sin necesitar
+# un nuevo merge)
 # Acepta (aprueba + mergea) los MRs individuales de cada proyecto,
 # grupo por grupo. Antes de mergear cualquier MR de un grupo, valida
 # que TODOS los proyectos de ese grupo tengan su "pipeline root"
@@ -179,18 +169,15 @@ trigger-ejecucion-grupos:
 # proyectos con problema, y el job termina con exit 1.
 #
 # Comparte el mismo resource_group ("gir-datos-<GIR_ID>") que los jobs
-# de "comenzar-ejecucion", para serializar cualquier escritura sobre
-# ejecuciones-pendientes.json sin importar cual de los dos procesos
-# este corriendo.
-# ─────────────────────────────────────────
-
+# de "comenzar-ejecucion" (del otro pipeline), para serializar
+# cualquier escritura sobre ejecuciones-pendientes.json sin importar
+# cual de los dos procesos este corriendo.
 comenzar-aceptacion-merges:
-  stage: ejecutar-grupos
+  stage: aceptar-merges
   image:
     name: quay.ocp.banorte.com/base/helm:git
-  needs: ["preparar-grupos-gir"]
   rules:
-    - if: *gir_mr_condition
+    - if: *gir_aux_condition
       when: manual
   allow_failure: false
   script:
@@ -202,12 +189,12 @@ comenzar-aceptacion-merges:
     expire_in: 1 hour
 
 trigger-aceptacion-grupos:
-  stage: ejecutar-grupos
+  stage: aceptar-merges
   needs:
     - job: comenzar-aceptacion-merges
       artifacts: true
   rules:
-    - if: *gir_mr_condition
+    - if: *gir_aux_condition
   trigger:
     include:
       - artifact: aceptar-grupos-child.yml

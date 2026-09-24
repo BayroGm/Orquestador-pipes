@@ -7,17 +7,15 @@ Corre UNICAMENTE como pipeline de Merge Request (CI_PIPELINE_SOURCE ==
 
     source_branch : golden-image-refresh        (ahi vive gir.json,
                                                    ahi edita el developer)
-    target_branch : golden-image-refresh-aux     (rama automatica,
-                                                   NO se usa como gate;
-                                                   el merge solo cierra
-                                                   formalmente el MR)
+    target_branch : golden-image-refresh-aux     (rama automatica; el
+                                                   MERGE de este MR es
+                                                   lo que dispara el
+                                                   "pipeline GIR AUXILIAR"
+                                                   -- ver gir_generar_
+                                                   aceptacion_grupos.py)
 
-TODO el proceso GIR (preparar, ejecutar, disparar grupos) vive DENTRO
-de este pipeline de Merge Request, mientras el MR sigue ABIERTO. El
-merge del MR NO dispara nada por si mismo -- es solo el cierre formal
-de la campaña. La forma de avanzar es correr los jobs manuales de este
-MISMO pipeline (o de re-ejecuciones posteriores del mismo pipeline de
-MR, ej. tras un nuevo push al MR).
+Este job (junto con comenzar-ejecucion/trigger-ejecucion-grupos) vive
+DENTRO del pipeline de Merge Request, mientras el MR sigue ABIERTO.
 
 Que hace, en orden:
   1. Toma el MR desde las variables predefinidas de GitLab
@@ -25,32 +23,19 @@ Que hace, en orden:
      CI_MERGE_REQUEST_TARGET_BRANCH_NAME) -- no hace falta buscarlo por
      API, ya estamos corriendo DENTRO de ese MR.
   2. Valida que el source/target coincidan EXACTAMENTE con
-     CAMPAIGN_SOURCE_BRANCH / CAMPAIGN_TARGET_BRANCH (defensa extra,
-     por si algun dia se abre un MR distinto en este mismo repo y por
-     error dispara este job).
-  3. Lee Golden-Image-Refresh/gir.json desde la rama origen del MR
-     (golden-image-refresh). Formato esperado:
+     CAMPAIGN_SOURCE_BRANCH / CAMPAIGN_TARGET_BRANCH.
+  3. Lee Golden-Image-Refresh/gir.json desde la rama origen del MR.
+     Formato esperado:
          {"comentarios": "texto libre", "apps": [102, 100, ...]}
-     "comentarios" es solo informativo (no se usa en la logica).
   4. Valida "apps": lista de project_id enteros positivos, sin duplicados.
-  5. Genera el GIR_ID = GIR-MR<iid_del_mr> (estable mientras el MR siga
-     abierto, sin importar cuantas veces se corra este pipeline).
+  5. Genera el GIR_ID = GIR-MR<iid_del_mr>.
   6. Busca si ya existe una campania para ese GIR_ID en datos_orquestador:
        Golden-Image-Refresh/<GIR_ID>/ejecuciones-pendientes.json
        NO existe -> la crea desde cero, agrupando "apps" en chunks de
                     CHUNK_SIZE.
        SI existe -> concilia: agrega como grupo(s) nuevo(s) unicamente
-                    los project_id que aparecen en "apps" y que TODAVIA
-                    no estaban en la campania (esto cubre el escenario
-                    de "rechazo": el developer agrega/quita apps y
-                    vuelve a correr el pipeline, sin tocar el progreso
-                    de los proyectos que ya se habian procesado).
-  7. Publica un COMENTARIO (nota) en el MR con el detalle de los grupos
-     actuales de la campania.
-
-Este script NO crea el MR (eso se hace manualmente desde la UI de
-GitLab), NO crea ramas GIR en proyectos de aplicacion, y NO dispara
-ningun pipeline GIR individual.
+                    los project_id nuevos, sin tocar el progreso previo.
+  7. Publica un COMENTARIO en el MR con el detalle de los grupos.
 
 Solo libreria estandar (sin requests/pytest).
 """
@@ -70,11 +55,6 @@ CI_API_V4_URL = os.getenv("CI_API_V4_URL", "").strip().rstrip("/")
 ACCESS_TOKEN = os.getenv("ACCESS_TOKEN", "").strip()
 CI_PROJECT_ID = os.getenv("CI_PROJECT_ID", "").strip()
 
-# Direccion oficial del MR de campania:
-#   source = golden-image-refresh      (el developer edita gir.json aqui)
-#   target = golden-image-refresh-aux  (rama automatica; el merge solo
-#                                        cierra formalmente la campania,
-#                                        NO dispara nada por si mismo)
 CAMPAIGN_SOURCE_BRANCH = os.getenv("CAMPAIGN_SOURCE_BRANCH", "golden-image-refresh").strip()
 CAMPAIGN_TARGET_BRANCH = os.getenv("CAMPAIGN_TARGET_BRANCH", "golden-image-refresh-aux").strip()
 GIR_JSON_PATH = os.getenv("GIR_JSON_PATH", "Golden-Image-Refresh/gir.json").strip()
@@ -100,10 +80,6 @@ def log_block(title, lines):
         print(f"  - {line}")
     print()
 
-
-# ─────────────────────────────────────────
-# Cliente API GitLab (urllib puro)
-# ─────────────────────────────────────────
 
 def api_request(method, url, payload=None, expect_json=True, max_retries=3):
     data_bytes = None
@@ -176,12 +152,6 @@ def create_commit(project_id, branch, commit_message, actions):
 
 
 def get_merge_request(project_id, mr_iid):
-    """
-    Obtiene el MR directamente por su IID. Se usa en vez de buscarlo,
-    porque este script corre DENTRO del pipeline de ese mismo MR
-    (CI_PIPELINE_SOURCE == "merge_request_event"), asi que ya sabemos
-    exactamente cual es.
-    """
     encoded_project = urllib.parse.quote(str(project_id), safe="")
     url = f"{CI_API_V4_URL}/projects/{encoded_project}/merge_requests/{mr_iid}"
     status, body = api_request("GET", url)
@@ -199,17 +169,7 @@ def create_mr_note(project_id, mr_iid, body_text):
     return body
 
 
-# ─────────────────────────────────────────
-# Validacion de gir.json
-# ─────────────────────────────────────────
-
 def validate_gir_json(raw_content):
-    """
-    Espera: {"comentarios": "...", "apps": [102, 100, ...]}
-    "comentarios" es opcional/informativo (se acepta string vacio o ausente).
-    "apps" es obligatorio: lista de enteros positivos, sin duplicados,
-    no vacia.
-    """
     if not isinstance(raw_content, dict):
         fail(f"gir.json debe ser un objeto JSON {{comentarios, apps}}, se recibio: {type(raw_content).__name__}")
 
@@ -273,10 +233,6 @@ def enrich_projects(project_ids):
     return projects
 
 
-# ─────────────────────────────────────────
-# Construccion / actualizacion de grupos
-# ─────────────────────────────────────────
-
 def new_project_entry(project_data):
     return {
         "project_id": project_data["id"],
@@ -335,6 +291,7 @@ def build_fresh_campaign(gir_id, mr, comentarios, projects, chunk_size, source_b
             "source_branch": source_branch,
             "target_branch": target_branch,
             "head_sha": mr.get("sha"),
+            "merge_commit_sha": mr.get("merge_commit_sha"),
             "state": mr.get("state"),
         },
         "groups": groups,
@@ -342,13 +299,6 @@ def build_fresh_campaign(gir_id, mr, comentarios, projects, chunk_size, source_b
 
 
 def reconcile_campaign(existing_doc, mr, comentarios, all_valid_ids, chunk_size):
-    """
-    Conserva el progreso de los proyectos ya presentes en la campania.
-    Solo agrega, en grupo(s) nuevo(s), los project_id que aparecen en
-    'apps' y que TODAVIA no estaban registrados en ningun grupo.
-    Los project_id que ya no aparecen en 'apps' NO se eliminan
-    (evita romper trazabilidad de algo que ya se disparo).
-    """
     existing_ids = set()
     max_group_index = 0
     for group in existing_doc["groups"]:
@@ -374,6 +324,7 @@ def reconcile_campaign(existing_doc, mr, comentarios, all_valid_ids, chunk_size)
     existing_doc["total_projects"] = sum(len(g["projects"]) for g in existing_doc["groups"])
     existing_doc["campaign_merge_request"].update({
         "head_sha": mr.get("sha"),
+        "merge_commit_sha": mr.get("merge_commit_sha"),
         "state": mr.get("state"),
     })
     return existing_doc
@@ -395,16 +346,13 @@ def build_mr_comment(execution_document):
             lines.append(f"- `{project['project_id']}` {project['project_name']} — `{project['status']}`")
         lines.append("")
     lines.append(
-        "_Corre manualmente el job `ejecutar-grupos-gir` y/o `comenzar-ejecucion` "
-        "en este mismo pipeline (mientras el MR siga abierto) para procesar esta "
-        "campaña. El merge de este MR solo la cierra formalmente._"
+        "_Corre manualmente `comenzar-ejecucion` en este mismo pipeline (mientras el "
+        "MR siga abierto) para disparar los pipelines GIR de cada proyecto. "
+        "El MERGE de este MR disparará automáticamente el **pipeline GIR AUXILIAR** "
+        "(job `comenzar-aceptacion-merges`), donde se aceptarán los MRs individuales._"
     )
     return "\n".join(lines)
 
-
-# ─────────────────────────────────────────
-# main
-# ─────────────────────────────────────────
 
 def main():
     if not CI_API_V4_URL:
@@ -425,16 +373,14 @@ def main():
         fail(
             "Este job debe correr como pipeline de Merge Request "
             "(CI_PIPELINE_SOURCE == 'merge_request_event'). "
-            f"Se recibio CI_PIPELINE_SOURCE='{pipeline_source}'. "
-            "Revisa las 'rules' del job en .gitlab-ci.yml."
+            f"Se recibio CI_PIPELINE_SOURCE='{pipeline_source}'."
         )
 
     if source_branch != CAMPAIGN_SOURCE_BRANCH or target_branch != CAMPAIGN_TARGET_BRANCH:
         fail(
             f"Este MR no es el MR de campaña GIR esperado. "
             f"Se esperaba '{CAMPAIGN_SOURCE_BRANCH}' -> '{CAMPAIGN_TARGET_BRANCH}', "
-            f"pero este MR es '{source_branch}' -> '{target_branch}'. "
-            "Este job no debe procesarlo."
+            f"pero este MR es '{source_branch}' -> '{target_branch}'."
         )
 
     print("====================================")
