@@ -68,14 +68,14 @@ variables:
 # pipeline de Merge Request SOLO se cree para el MR de campania real
 # (golden-image-refresh -> golden-image-refresh-aux), no para cualquier
 # otro MR que exista en este repo.
-# workflow:
-#   rules:
-#     - if: >-
-#         $CI_PIPELINE_SOURCE == "merge_request_event" &&
-#         $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == $CAMPAIGN_SOURCE_BRANCH &&
-#         $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CAMPAIGN_TARGET_BRANCH
-#     - if: '$CI_PIPELINE_SOURCE == "push" '
-#     - if: '$CI_PIPELINE_SOURCE == "web" '
+workflow:
+  rules:
+    - if: >-
+        $CI_PIPELINE_SOURCE == "merge_request_event" &&
+        $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == $CAMPAIGN_SOURCE_BRANCH &&
+        $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CAMPAIGN_TARGET_BRANCH
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CAMPAIGN_TARGET_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $CAMPAIGN_TARGET_BRANCH'
 
 # ─────────────────────────────────────────
 # STAGE: preparar
@@ -88,11 +88,11 @@ preparar-grupos-gir:
   stage: preparar
   image:
     name: quay.ocp.banorte.com/base/helm:git
-  # rules:
-  #   - if: >-
-  #       $CI_PIPELINE_SOURCE == "merge_request_event" &&
-  #       $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == $CAMPAIGN_SOURCE_BRANCH &&
-  #       $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CAMPAIGN_TARGET_BRANCH
+  rules:
+    - if: >-
+        $CI_PIPELINE_SOURCE == "merge_request_event" &&
+        $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == $CAMPAIGN_SOURCE_BRANCH &&
+        $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CAMPAIGN_TARGET_BRANCH
   script:
     - python3 --version
     - python3 scripts/gir_preparar_grupos.py
@@ -112,9 +112,9 @@ ejecutar-grupos-gir:
   image:
     name: quay.ocp.banorte.com/base/helm:git
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "push" '
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CAMPAIGN_TARGET_BRANCH'
       when: on_success
-    - if: '$CI_PIPELINE_SOURCE == "web" '
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $CAMPAIGN_TARGET_BRANCH'
       when: manual
   script:
     - python3 --version
@@ -139,9 +139,9 @@ comenzar-ejecucion:
   image:
     name: quay.ocp.banorte.com/base/helm:git
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "push" '
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CAMPAIGN_TARGET_BRANCH'
       when: manual
-    - if: '$CI_PIPELINE_SOURCE == "web" '
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $CAMPAIGN_TARGET_BRANCH'
       when: manual
   script:
     - python3 --version
@@ -157,9 +157,9 @@ trigger-ejecucion-grupos:
     - job: comenzar-ejecucion
       artifacts: true
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "push" '
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CAMPAIGN_TARGET_BRANCH'
       when: on_success
-    - if: '$CI_PIPELINE_SOURCE == "web" '
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $CAMPAIGN_TARGET_BRANCH'
       when: on_success
   trigger:
     include:
