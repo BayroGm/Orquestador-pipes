@@ -1,0 +1,36 @@
+default:
+  tags: ["qro"]
+
+stages:
+  - prepare
+
+variables:
+  # --- datos_orquestador ---
+  DATOS_ORQUESTADOR_PROJECT_ID: "7126"          # <-- AJUSTAR: project_id numerico real
+  DATOS_ORQUESTADOR_BRANCH: "main"
+  GIR_JSON_PATH: "Golden-Image-Refresh/gir.json"
+  GIR_DATA_DIR: "Golden-Image-Refresh"
+
+  # --- este repositorio (orchestator) ---
+  AUX_BRANCH: "golden-image-refresh-aux"
+  AUX_POINTER_PATH: ".gir/campaign-pointer.json"
+
+  # --- parametros de campania ---
+  CHUNK_SIZE: "20"
+
+  GIT_SSL_NO_VERIFY: "true"
+
+# ─────────────────────────────────────────
+# STAGE: prepare
+# ─────────────────────────────────────────
+
+preparar-campania-gir:
+  stage: prepare
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "golden-image-refresh"'
+      when: manual
+  script:
+    - python3 --version
+    - python3 scripts/preparar_campania_gir.py
