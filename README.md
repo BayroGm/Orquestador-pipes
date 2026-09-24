@@ -1,210 +1,142 @@
-# GIR Orchestrator — Etapa 1: PREPARE
+# GIR Orchestrator
 
-Implementación de la primera etapa del pipeline masivo de **Golden Image
-Refresh (GIR)**. Por ahora **solo** cubre:
+Pipeline unificado de **Golden Image Refresh (GIR)** masivo. Diseño
+actual (reestructurado tras varias iteraciones):
+
+- **Ya no hay un pipeline "auxiliar" separado ni creacion automatica
+  del MR.** El MR de campania (`golden-image-refresh-aux` ->
+  `golden-image-refresh`) lo crea un humano manualmente desde la UI de
+  GitLab.
+- `Golden-Image-Refresh/gir.json` vive **solo en este repositorio**
+  (`orchestator`), en la rama `golden-image-refresh-aux`. Formato:
+
+  ```json
+  {
+    "comentarios": "texto libre, informativo, no se usa en la logica",
+    "apps": [102, 100, 205]
+  }
+  ```
+
+- **Todo lo demas** (agrupacion en chunks, status por proyecto,
+  pipeline_id, MR individual de cada app, reintentos) vive en el
+  repositorio **`datos_orquestador`**, carpeta `Golden-Image-Refresh/`.
+
+## Flujo completo
 
 ```
-gir.json (datos_orquestador)
-        │
-        ▼
-  validar + enriquecer (API GitLab)
-        │
-        ▼
-  generar GIR_ID + agrupar en chunks
-        │
-        ▼
-  persistir campaña en datos_orquestador
-        │
-        ▼
-  disparar pipeline GIR auxiliar (commit en golden-image-refresh-aux)
+1. Un developer edita Golden-Image-Refresh/gir.json en la rama
+   golden-image-refresh-aux (agrega/quita project_id en "apps").
+
+2. Crea manualmente (UI de GitLab) el MR:
+     golden-image-refresh-aux -> golden-image-refresh
+
+3. Corre manualmente el pipeline en la rama golden-image-refresh.
+   Job "preparar-grupos-gir" (automatico dentro del pipeline):
+     - Si NO hay MR abierto -> avisa y termina (exit 0).
+     - Si SI hay MR -> lee gir.json desde la rama aux, arma/actualiza
+       los grupos (chunks de CHUNK_SIZE) en datos_orquestador, y
+       publica un COMENTARIO en el MR con el detalle.
+
+4. Alguien revisa el comentario del MR y corre manualmente el job
+   "ejecutar-grupos-gir". Por cada proyecto pendiente:
+     - Crea la rama "golden-image-refresh" si no existe (desde el
+       default_branch real del proyecto).
+     - Dispara un pipeline en esa rama (o reutiliza uno activo si ya
+       hay uno corriendo, para no duplicar).
+     - En corridas posteriores: revisa si el proyecto ya generó su MR
+       individual (golden-image-refresh -> su rama principal), si
+       sigue abierto, si se mergeó, o si se cerró sin merge.
+     - Si algo falla, reintenta automaticamente hasta GIR_MAX_RETRIES.
+     - Publica un comentario de resumen en el MR de campania.
+
+5. Este mismo job (ejecutar-grupos-gir) se debe volver a correr
+   manualmente las veces que haga falta para seguir el avance (patron
+   de reconciliacion: cada corrida revisa el estado real y avanza un
+   paso, sin quedarse bloqueado esperando).
+
+6. Si se "rechaza" la campania (se quiere agregar/quitar apps):
+   el developer edita gir.json de nuevo y se vuelve a correr el
+   pipeline. El job "preparar-grupos-gir" CONCILIA: agrega solo los
+   project_id nuevos (en un grupo nuevo), sin tocar el progreso de los
+   proyectos que ya se habian procesado.
 ```
 
-No incluye todavía: creación del MR (eso lo hace el pipeline auxiliar
-al recibir el pointer), job manual de aprobación, disparo de los
-pipelines GIR por proyecto, ni reintentos. Esas son las siguientes
-iteraciones.
+## Identidad de la campaña
+
+```
+GIR_ID = GIR-MR<iid_del_mr>
+```
+
+Es estable mientras el MR de campaña siga abierto, sin importar
+cuántas veces se corra el pipeline. Esto evita crear carpetas
+duplicadas en `datos_orquestador` en cada rerun.
 
 ## Estructura
 
 ```
 .
-├── .gitlab-ci.yml                 # stage "prepare": unit tests + job manual
-├── requirements.txt
-├── scripts/
-│   ├── prepare_campaign.py        # entrypoint (main) del job de CI
-│   └── lib/
-│       ├── gitlab_client.py       # wrapper delgado sobre la API REST v4
-│       ├── campaign.py            # lógica de negocio (validar/agrupar/generar ID)
-│       └── config.py              # lectura y validación de variables de entorno
-└── tests/
-    ├── test_campaign.py           # pruebas de la lógica de negocio
-    └── test_prepare_campaign.py   # pruebas de integración con cliente falso
+├── .gitlab-ci.yml
+└── scripts/
+    ├── gir_preparar_grupos.py     # arma/actualiza grupos + comenta en MR
+    └── gir_ejecutar_grupos.py     # dispara/reconcilia proyectos (job manual)
 ```
 
-## Cómo correr las pruebas localmente
+Ambos scripts son autocontenidos, solo usan la librería estándar de
+Python (`urllib`, `json`, `ssl`) — no requieren `pip install`.
 
-```bash
-pip install -r requirements.txt
-python -m pytest tests/ -v
-```
-
-32 pruebas, 0 dependencias de red (se usa un `FakeGitLabClient` en memoria).
-
-## Variables de entorno que necesita el job real (`prepare:campaign`)
+## Variables de entorno
 
 | Variable | Obligatoria | Default | Descripción |
 |---|---|---|---|
-| `GITLAB_TOKEN` | Sí | — | Token con scope `api`. Debe tener acceso de escritura a `datos_orquestador` y a este repo. **Configúrala como variable protegida y enmascarada** en Settings > CI/CD > Variables (a nivel grupo, para reutilizarla en ambos repos). |
-| `DATOS_ORQUESTADOR_PROJECT` | Sí | — | Path del proyecto, ej. `grupo/datos_orquestador`. Puede ser el `project_id` numérico también. |
-| `DATOS_ORQUESTADOR_BRANCH` | No | `main` | Rama donde vive `gir.json` y donde se persisten las campañas. |
-| `GIR_JSON_PATH` | No | `Golden-Image-Refresh/gir.json` | Ruta del archivo que editan los developers. |
-| `GIR_DATA_DIR` | No | `Golden-Image-Refresh` | Carpeta raíz donde se crean las subcarpetas `GIR-<id>/`. |
-| `AUX_BRANCH` | No | `golden-image-refresh-aux` | Rama de este repo que se usa como disparador del pipeline auxiliar. **Debe existir de antemano.** |
-| `AUX_POINTER_PATH` | No | `.gir/campaign-pointer.json` | Archivo que el pipeline auxiliar leerá para saber qué campaña procesar. |
-| `CHUNK_SIZE` | No | `20` | Tamaño de cada grupo. |
+| `ACCESS_TOKEN` | Sí | — | Token scope `api`, con escritura en este repo y en `datos_orquestador`. |
+| `DATOS_ORQUESTADOR_PROJECT_ID` | Sí | — | project_id numérico de `datos_orquestador`. **Ajustar el placeholder `7126`** por el real. |
+| `AUX_BRANCH` | No | `golden-image-refresh-aux` | Rama origen del MR, donde se edita `gir.json`. |
+| `TARGET_BRANCH` | No | `golden-image-refresh` | Rama destino del MR; también es donde corre el pipeline. |
+| `GIR_JSON_PATH` | No | `Golden-Image-Refresh/gir.json` | |
+| `GIR_BRANCH_NAME` | No | `golden-image-refresh` | Nombre de la rama que se crea/reutiliza en cada proyecto de aplicación. |
+| `GIR_DATA_DIR` | No | `Golden-Image-Refresh` | Carpeta raíz en `datos_orquestador`. |
+| `DATOS_ORQUESTADOR_BRANCH` | No | `main` | |
+| `CHUNK_SIZE` | No | `20` | |
+| `GIR_MAX_RETRIES` | No | `2` | Reintentos automáticos por proyecto antes de requerir intervención manual. |
+| `GIT_SSL_NO_VERIFY` | No | `true` | |
+| `GIR_ID_OVERRIDE` | No | — | Solo para `gir_ejecutar_grupos.py`: fuerza un GIR_ID específico si por alguna razón hubiera más de un MR de campaña abierto simultáneamente. |
 
-Variables predefinidas de GitLab usadas automáticamente: `CI_SERVER_URL`,
-`CI_PROJECT_ID`, `CI_PIPELINE_ID`, `CI_PIPELINE_URL`.
+## Estados por proyecto
 
-## Requisitos previos en GitLab (antes de correr el job real)
-
-1. Crear la rama `golden-image-refresh-aux` en este repositorio (aunque
-   sea vacía / igual a `main`). El job falla con un error claro si no
-   existe.
-2. Confirmar que `GITLAB_TOKEN` tenga acceso de escritura (mínimo
-   Developer) tanto a este repo como a `datos_orquestador`.
-3. Confirmar que `Golden-Image-Refresh/gir.json` ya exista en
-   `datos_orquestador` (aunque sea con un solo `project_id` de prueba).
-4. Ajustar `DATOS_ORQUESTADOR_PROJECT` en `.gitlab-ci.yml` con el path
-   real del repositorio (está marcado con `# <-- AJUSTAR`).
-
-## Qué hace exactamente `prepare_campaign.py`
-
-1. **Lee** `gir.json` desde `datos_orquestador` (vía API, `GET
-   /projects/:id/repository/files/:path/raw`).
-2. **Valida sin red**: debe ser un arreglo no vacío de enteros
-   positivos, sin duplicados. Si hay errores, se reportan **todos**
-   juntos (no solo el primero) y el job falla.
-3. **Enriquece cada `project_id`** contra `GET /projects/:id` para
-   obtener nombre, path, URL y `default_branch` reales. Si algún
-   proyecto no existe, no hay acceso, o no tiene `default_branch`
-   (repo vacío), se reporta y el job falla — **no se crea nada a
-   medias**.
-4. **Genera `GIR_ID`**: `GIR-YYYYMMDD-HHMMSS-P<CI_PIPELINE_ID>`.
-5. **Agrupa** los proyectos en chunks de `CHUNK_SIZE`, inicializando
-   por cada proyecto los campos `status`, `gir_branch`,
-   `gir_pipeline`, `merge_request`, `main_pipeline`, `retry_count`,
-   `error` — todos en su estado inicial (`pending` / `null`), listos
-   para que las siguientes etapas los actualicen.
-6. **Persiste en un solo commit** (todo o nada) dos archivos en
-   `datos_orquestador`:
-   - `Golden-Image-Refresh/<GIR_ID>/gir.json` (copia congelada de los
-     IDs usados — ya no se debe editar después de esto).
-   - `Golden-Image-Refresh/<GIR_ID>/ejecuciones-pendientes.json` (los
-     grupos con toda su metadata operativa).
-7. **Dispara el pipeline auxiliar**: crea o actualiza
-   `.gir/campaign-pointer.json` en la rama `golden-image-refresh-aux`
-   de este mismo repo. Ese push es lo que GitLab detecta para
-   arrancar automáticamente el pipeline de esa rama.
-
-## Ejemplo de `ejecuciones-pendientes.json` generado
-
-```json
-{
-  "schema_version": 1,
-  "gir_id": "GIR-20260923-170530-P528251",
-  "status": "prepared",
-  "created_at": "2026-09-23T17:05:30+00:00",
-  "chunk_size": 20,
-  "total_projects": 3,
-  "total_groups": 1,
-  "root_pipeline": {
-    "pipeline_id": 528251,
-    "pipeline_url": "https://gitlab.example.com/grupo/gir-orchestrator/-/pipelines/528251"
-  },
-  "campaign_merge_request": {
-    "project_id": null,
-    "iid": null,
-    "reference": null,
-    "url": null,
-    "source_branch": "golden-image-refresh-aux",
-    "target_branch": "golden-image-refresh",
-    "head_sha": null,
-    "merge_commit_sha": null,
-    "state": null
-  },
-  "groups": [
-    {
-      "group_id": "G01",
-      "status": "pending",
-      "projects": [
-        {
-          "project_id": 101,
-          "project_name": "app1",
-          "project_path": "grupo/app1",
-          "project_url": "https://gitlab.example.com/grupo/app1",
-          "default_branch": "main",
-          "status": "pending",
-          "gir_branch": {"name": "golden-image-refresh", "existed_before": null, "created_by_campaign": null},
-          "gir_pipeline": {"pipeline_id": null, "pipeline_url": null, "status": null, "attempt": 0},
-          "merge_request": {"iid": null, "reference": null, "url": null, "state": null, "merge_commit_sha": null},
-          "main_pipeline": {"pipeline_id": null, "pipeline_url": null, "status": null},
-          "retry_count": 0,
-          "error": null,
-          "updated_at": null
-        }
-      ]
-    }
-  ]
-}
+```
+pending          -> aún no se ha creado rama/pipeline GIR
+gir_running      -> pipeline GIR corriendo, esperando que genere su MR individual
+waiting_approval -> el MR individual (golden-image-refresh -> rama principal) está abierto
+merged           -> el MR individual ya se mergeó (proceso completo para ese proyecto)
+failed           -> el pipeline GIR falló, o el MR individual se cerró sin merge
 ```
 
-## Ejemplo de `campaign-pointer.json` (lo que dispara el pipeline auxiliar)
+`failed` se reintenta automáticamente (hasta `GIR_MAX_RETRIES`); al
+agotar los reintentos, requiere revisión manual.
 
-```json
-{
-  "gir_id": "GIR-20260923-170530-P528251",
-  "created_at": "2026-09-23T17:05:31+00:00",
-  "datos_orquestador_project": "grupo/datos_orquestador",
-  "datos_orquestador_branch": "main",
-  "data_path": "Golden-Image-Refresh/GIR-20260923-170530-P528251",
-  "datos_orquestador_commit_sha": "a1b2c3d4...",
-  "root_pipeline": {
-    "pipeline_id": 528251,
-    "pipeline_url": "https://gitlab.example.com/grupo/gir-orchestrator/-/pipelines/528251"
-  },
-  "total_projects": 3,
-  "total_groups": 1,
-  "chunk_size": 20
-}
-```
+## Validación realizada
 
-## Manejo de errores implementado
+Ambos scripts fueron validados con smoke tests simulando la API de
+GitLab (sin tocar red real, usando `unittest.mock`):
 
-- `gir.json` no existe / no es JSON / no es arreglo / vacío / IDs
-  inválidos o duplicados → el job falla **antes** de tocar la API de
-  proyectos, con el listado completo de errores.
-- `project_id` inexistente, sin acceso, o sin `default_branch` → se
-  acumulan **todos** los proyectos con problema y se reporta junto,
-  para que el developer corrija `gir.json` de una sola vez.
-- Colisión de `GIR_ID` (la carpeta ya existiría en
-  `datos_orquestador`) → falla explícitamente, nunca sobrescribe una
-  campaña existente.
-- Si la campaña se persistió correctamente en `datos_orquestador` pero
-  falla el commit del pointer (por ejemplo, la rama
-  `golden-image-refresh-aux` no existe) → el mensaje de error indica
-  que la campaña ya quedó guardada y da instrucciones para re-disparar
-  manualmente, evitando duplicar la carpeta de la campaña.
+- `gir_preparar_grupos.py`: creación de campaña desde cero, y
+  conciliación al agregar proyectos nuevos tras un "rechazo" (sin
+  afectar el progreso de los proyectos ya existentes en la campaña).
+- `gir_ejecutar_grupos.py`: ciclo de vida completo por proyecto
+  (`pending -> gir_running -> waiting_approval -> merged`), no
+  duplicación de pipelines activos, detección de MR cerrado sin
+  merge, reintento automático, y detección del pipeline en la rama
+  principal tras el merge (vía `merge_commit_sha`).
 
-## Siguiente iteración (no incluida aún)
+## Requisitos previos en GitLab
 
-Pipeline **GIR auxiliar**, con el `if` que distingue:
-
-- **Modo `PREPARE_MR`** (disparado por el commit del pointer): lee
-  `campaign-pointer.json`, busca si ya existe un MR abierto para ese
-  `GIR_ID`; si no existe lo crea (`golden-image-refresh-aux` →
-  `golden-image-refresh`) y publica el comentario con los grupos.
-- **Modo `EXECUTE_CAMPAIGN`** (disparado por el merge de ese MR): lee
-  `ejecuciones-pendientes.json`, reconcilia el estado real de cada
-  proyecto (rama / pipeline / MR existentes) y dispara únicamente lo
-  que falte, grupo por grupo.
+1. Confirmar que `ACCESS_TOKEN` tenga acceso de escritura (Developer+)
+   a este repo y a `datos_orquestador`, y también a **todos los
+   proyectos de aplicación** que se vayan a incluir en `apps` (para
+   poder crear ramas, disparar pipelines y leer sus MRs).
+2. Ajustar `DATOS_ORQUESTADOR_PROJECT_ID` con el project_id real.
+3. Crear manualmente `Golden-Image-Refresh/gir.json` en la rama
+   `golden-image-refresh-aux` de este repo, con al menos un
+   `project_id` real en `apps`.
+4. Crear manualmente el MR `golden-image-refresh-aux ->
+   golden-image-refresh` desde la UI de GitLab.
