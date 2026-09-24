@@ -1,0 +1,69 @@
+default:
+  tags: ["qro"]
+
+stages:
+  - preparar
+  - ejecutar
+
+variables:
+  # --- este repositorio (orchestator) ---
+  AUX_BRANCH: "golden-image-refresh-aux"
+  TARGET_BRANCH: "golden-image-refresh"
+  GIR_JSON_PATH: "Golden-Image-Refresh/gir.json"
+  GIR_BRANCH_NAME: "golden-image-refresh"
+
+  # --- datos_orquestador (ahi vive todo lo generado por los pipelines:
+  #     agrupacion de apps, status, pipeline_id, MRs individuales, etc) ---
+  DATOS_ORQUESTADOR_PROJECT_ID: "7126"          # <-- AJUSTAR: project_id numerico real
+  DATOS_ORQUESTADOR_BRANCH: "main"
+  GIR_DATA_DIR: "Golden-Image-Refresh"
+
+  # --- parametros de campania ---
+  CHUNK_SIZE: "20"
+  GIR_MAX_RETRIES: "2"
+
+  GIT_SSL_NO_VERIFY: "true"
+
+# ─────────────────────────────────────────
+# STAGE: preparar
+# Corre SIEMPRE que se corra el pipeline en la rama golden-image-refresh.
+#   - Si NO hay un MR abierto (golden-image-refresh-aux -> golden-image-refresh)
+#     solo avisa y termina (exit 0, no es error).
+#   - Si SI hay MR, lee Golden-Image-Refresh/gir.json (desde la rama
+#     golden-image-refresh-aux, origen del MR) y arma/actualiza los
+#     grupos en datos_orquestador, comentando en el MR.
+# ─────────────────────────────────────────
+
+preparar-grupos-gir:
+  stage: preparar
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $TARGET_BRANCH'
+      when: always
+  script:
+    - python3 --version
+    - python3 scripts/gir_preparar_grupos.py
+
+# ─────────────────────────────────────────
+# STAGE: ejecutar
+# Job MANUAL: dispara ramas/pipelines GIR por proyecto, revisa MRs
+# individuales, detecta merges, reintenta fallidos. Se puede correr las
+# veces que haga falta (patron de reconciliacion, no bloquea esperando).
+#
+# Este MISMO job es el que se debe volver a correr manualmente despues
+# del evento de MERGE del MR de campania, para seguir el avance de los
+# MRs individuales de cada proyecto ("pipeline GIR auxiliar").
+# ─────────────────────────────────────────
+
+ejecutar-grupos-gir:
+  stage: ejecutar
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
+  needs: ["preparar-grupos-gir"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $TARGET_BRANCH'
+      when: manual
+  script:
+    - python3 --version
+    - python3 scripts/gir_ejecutar_grupos.py
