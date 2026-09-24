@@ -1,3 +1,27 @@
+# =============================================================================
+# Pipeline GIR (Golden Image Refresh)
+# =============================================================================
+# La aprobacion de la campania es el MERGE REAL del MR en GitLab
+# (golden-image-refresh-aux -> golden-image-refresh), no un boton de CI.
+# Por eso los 2 jobs se distinguen por CI_PIPELINE_SOURCE, no por "when: manual":
+#
+#   merge_request_event  -> preparar-grupos-gir
+#       Corre mientras el MR sigue ABIERTO (cada push a la rama origen,
+#       o "Run pipeline" desde la pestaña Pipelines del MR). Solo arma/
+#       actualiza los grupos y comenta en el MR. NO toca proyectos de apps.
+#
+#   push (en la rama golden-image-refresh)  -> ejecutar-grupos-gir (AUTOMATICO)
+#       Esto SOLO ocurre cuando el MR se aprueba y mergea de verdad (el
+#       merge hace push a la rama destino). Es el equivalente al antiguo
+#       "pipeline GIR auxiliar": dispara ramas/pipelines GIR por proyecto.
+#
+#   web (Run pipeline manual en golden-image-refresh, ya con el MR mergeado)
+#       -> ejecutar-grupos-gir (MANUAL)
+#       Permite volver a correr la reconciliacion las veces que haga
+#       falta para seguir el avance de los MRs individuales, sin
+#       necesitar un nuevo merge cada vez.
+# =============================================================================
+
 default:
   tags: ["qro"]
 
@@ -24,14 +48,19 @@ variables:
 
   GIT_SSL_NO_VERIFY: "true"
 
+# Restringe que solo se creen pipelines en estos 3 escenarios (evita
+# pipelines "vacios" disparados por cualquier otro push/branch).
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $TARGET_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $TARGET_BRANCH'
+
 # ─────────────────────────────────────────
 # STAGE: preparar
-# Corre SIEMPRE que se corra el pipeline en la rama golden-image-refresh.
-#   - Si NO hay un MR abierto (golden-image-refresh-aux -> golden-image-refresh)
-#     solo avisa y termina (exit 0, no es error).
-#   - Si SI hay MR, lee Golden-Image-Refresh/gir.json (desde la rama
-#     golden-image-refresh-aux, origen del MR) y arma/actualiza los
-#     grupos en datos_orquestador, comentando en el MR.
+# Corre SOLO como pipeline de Merge Request (mientras el MR sigue
+# abierto). Arma/actualiza los grupos en datos_orquestador y comenta
+# en el propio MR. Nunca toca proyectos de aplicacion.
 # ─────────────────────────────────────────
 
 preparar-grupos-gir:
@@ -39,30 +68,28 @@ preparar-grupos-gir:
   image:
     name: quay.ocp.banorte.com/base/helm:git
   rules:
-    - if: '$CI_COMMIT_BRANCH == $TARGET_BRANCH'
-      when: always
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
   script:
     - python3 --version
     - python3 scripts/gir_preparar_grupos.py
 
 # ─────────────────────────────────────────
-# STAGE: ejecutar
-# Job MANUAL: dispara ramas/pipelines GIR por proyecto, revisa MRs
-# individuales, detecta merges, reintenta fallidos. Se puede correr las
-# veces que haga falta (patron de reconciliacion, no bloquea esperando).
-#
-# Este MISMO job es el que se debe volver a correr manualmente despues
-# del evento de MERGE del MR de campania, para seguir el avance de los
-# MRs individuales de cada proyecto ("pipeline GIR auxiliar").
+# STAGE: ejecutar ("pipeline GIR auxiliar")
+# Dispara ramas/pipelines GIR por proyecto, revisa MRs individuales,
+# detecta merges, reintenta fallidos.
+#   - AUTOMATICO justo despues del merge real del MR de campania.
+#   - MANUAL en corridas posteriores, para seguir el avance sin
+#     necesitar un nuevo merge cada vez.
 # ─────────────────────────────────────────
 
 ejecutar-grupos-gir:
   stage: ejecutar
   image:
     name: quay.ocp.banorte.com/base/helm:git
-  needs: ["preparar-grupos-gir"]
   rules:
-    - if: '$CI_COMMIT_BRANCH == $TARGET_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $TARGET_BRANCH'
+      when: on_success
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $TARGET_BRANCH'
       when: manual
   script:
     - python3 --version

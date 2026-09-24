@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
 """
-Pipeline GIR - primer job: "preparar-grupos".
+Pipeline GIR - job "preparar-grupos-gir".
 
-Corre sobre la rama golden-image-refresh (CI_COMMIT_BRANCH == golden-image-refresh),
-manual, se puede correr las veces que haga falta.
+Corre UNICAMENTE como pipeline de Merge Request (CI_PIPELINE_SOURCE ==
+"merge_request_event"): es decir, mientras el MR
+(golden-image-refresh-aux -> golden-image-refresh) siga ABIERTO. Se
+dispara solo con cada push a la rama origen del MR, o manualmente desde
+la pestaña "Pipelines" del propio MR en GitLab.
+
+La aprobacion REAL de la campania no es un boton de CI: es el MERGE
+del MR (con revisores/aprobadores nativos de GitLab, si el proyecto
+los tiene configurados). Este job NUNCA dispara nada en los proyectos
+de aplicacion; solo prepara/actualiza los grupos y comenta en el MR
+para que se pueda revisar antes de aprobar.
 
 Que hace, en orden:
-  1. Busca si hay un MR abierto: source=golden-image-refresh-aux,
-     target=golden-image-refresh, en ESTE repo (CI_PROJECT_ID).
-       NO hay -> imprime aviso y termina con exit 0 (no es error, solo
-                 significa "todavia no hay nada que procesar").
-       SI hay -> continua.
-  2. Lee Golden-Image-Refresh/gir.json desde la rama golden-image-refresh-aux
-     (rama origen del MR, en este mismo repo). Formato esperado:
+  1. Toma el MR desde las variables predefinidas de GitLab
+     (CI_MERGE_REQUEST_IID, CI_MERGE_REQUEST_SOURCE_BRANCH_NAME) -- no
+     hace falta buscarlo por API, ya estamos corriendo DENTRO de ese MR.
+  2. Lee Golden-Image-Refresh/gir.json desde la rama origen del MR.
+     Formato esperado:
          {"comentarios": "texto libre", "apps": [102, 100, ...]}
      "comentarios" es solo informativo (no se usa en la logica).
   3. Valida "apps": lista de project_id enteros positivos, sin duplicados.
@@ -153,23 +160,19 @@ def create_commit(project_id, branch, commit_message, actions):
     fail(f"Error creando commit en proyecto {project_id}@{branch}: HTTP {status} - {body}")
 
 
-def find_open_merge_request(project_id, source_branch, target_branch):
+def get_merge_request(project_id, mr_iid):
+    """
+    Obtiene el MR directamente por su IID. Se usa en vez de buscarlo,
+    porque este script corre DENTRO del pipeline de ese mismo MR
+    (CI_PIPELINE_SOURCE == "merge_request_event"), asi que ya sabemos
+    exactamente cual es.
+    """
     encoded_project = urllib.parse.quote(str(project_id), safe="")
-    params = urllib.parse.urlencode({
-        "state": "opened",
-        "source_branch": source_branch,
-        "target_branch": target_branch,
-        "per_page": 1,
-        "order_by": "created_at",
-        "sort": "desc",
-    })
-    url = f"{CI_API_V4_URL}/projects/{encoded_project}/merge_requests?{params}"
+    url = f"{CI_API_V4_URL}/projects/{encoded_project}/merge_requests/{mr_iid}"
     status, body = api_request("GET", url)
     if status != 200:
-        fail(f"Error buscando MR abierto ({source_branch} -> {target_branch}): HTTP {status} - {body}")
-    if isinstance(body, list) and len(body) > 0:
-        return body[0]
-    return None
+        fail(f"No se pudo obtener el MR !{mr_iid}: HTTP {status} - {body}")
+    return body
 
 
 def create_mr_note(project_id, mr_iid, body_text):
@@ -228,7 +231,7 @@ def validate_gir_json(raw_content):
         errors.append("'apps' contiene project_id duplicados: " + ", ".join(str(d) for d in sorted(duplicates)))
 
     if errors:
-        log_block(f"gir.json invalido ({GIR_JSON_PATH} @ {AUX_BRANCH})", errors)
+        log_block(f"gir.json invalido ({GIR_JSON_PATH})", errors)
         fail(f"gir.json tiene {len(errors)} error(es) de validacion. Ver detalle arriba.")
 
     return comentarios or "", valid_ids
@@ -294,7 +297,7 @@ def chunk_into_groups(projects, chunk_size, start_group_index=1):
     return groups
 
 
-def build_fresh_campaign(gir_id, mr, comentarios, projects, chunk_size):
+def build_fresh_campaign(gir_id, mr, comentarios, projects, chunk_size, source_branch, target_branch):
     groups = chunk_into_groups(projects, chunk_size, start_group_index=1)
     total_projects = sum(len(g["projects"]) for g in groups)
     now = datetime.now(timezone.utc)
@@ -314,8 +317,8 @@ def build_fresh_campaign(gir_id, mr, comentarios, projects, chunk_size):
             "iid": mr["iid"],
             "reference": f"{CI_PROJECT_ID}!{mr['iid']}",
             "url": mr["web_url"],
-            "source_branch": AUX_BRANCH,
-            "target_branch": TARGET_BRANCH,
+            "source_branch": source_branch,
+            "target_branch": target_branch,
             "head_sha": mr.get("sha"),
             "state": mr.get("state"),
         },
@@ -394,26 +397,35 @@ def main():
     if not DATOS_ORQUESTADOR_PROJECT_ID:
         fail("DATOS_ORQUESTADOR_PROJECT_ID esta vacio")
 
+    pipeline_source = os.getenv("CI_PIPELINE_SOURCE", "").strip()
+    mr_iid = os.getenv("CI_MERGE_REQUEST_IID", "").strip()
+    source_branch = os.getenv("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME", "").strip()
+    target_branch = os.getenv("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "").strip()
+
+    if pipeline_source != "merge_request_event" or not mr_iid:
+        fail(
+            "Este job debe correr como pipeline de Merge Request "
+            "(CI_PIPELINE_SOURCE == 'merge_request_event'). "
+            f"Se recibio CI_PIPELINE_SOURCE='{pipeline_source}'. "
+            "Revisa las 'rules' del job en .gitlab-ci.yml."
+        )
+
     print("====================================")
     print("Preparando grupos de campaña GIR")
     print("====================================")
-    print(f"source_branch : {AUX_BRANCH}")
-    print(f"target_branch : {TARGET_BRANCH}")
+    print(f"MR            : !{mr_iid}")
+    print(f"source_branch : {source_branch}")
+    print(f"target_branch : {target_branch}")
     print("")
 
-    mr = find_open_merge_request(CI_PROJECT_ID, AUX_BRANCH, TARGET_BRANCH)
-    if mr is None:
-        print(f"No hay un MR abierto ({AUX_BRANCH} -> {TARGET_BRANCH}).")
-        print("Es necesario crear el MR para comenzar el proceso.")
-        sys.exit(0)
+    mr = get_merge_request(CI_PROJECT_ID, mr_iid)
 
     gir_id = f"GIR-MR{mr['iid']}"
-    print(f"MR encontrado : !{mr['iid']} ({mr['web_url']})")
-    print(f"GIR_ID        : {gir_id}")
+    print(f"GIR_ID: {gir_id} ({mr['web_url']})")
 
-    raw_gir_json = get_file(CI_PROJECT_ID, GIR_JSON_PATH, AUX_BRANCH)
+    raw_gir_json = get_file(CI_PROJECT_ID, GIR_JSON_PATH, source_branch)
     if raw_gir_json is None:
-        fail(f"No se encontro '{GIR_JSON_PATH}' en la rama '{AUX_BRANCH}' de este repositorio")
+        fail(f"No se encontro '{GIR_JSON_PATH}' en la rama '{source_branch}' de este repositorio")
 
     try:
         raw_content = json.loads(raw_gir_json)
@@ -431,7 +443,9 @@ def main():
     if raw_existing is None:
         print("No existe campaña previa para este MR. Creando desde cero...")
         projects = enrich_projects(project_ids)
-        execution_document = build_fresh_campaign(gir_id, mr, comentarios, projects, CHUNK_SIZE)
+        execution_document = build_fresh_campaign(
+            gir_id, mr, comentarios, projects, CHUNK_SIZE, source_branch, target_branch
+        )
         action = "create"
     else:
         print("Ya existe una campaña para este MR. Conciliando...")

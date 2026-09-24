@@ -1,14 +1,24 @@
 #!/usr/bin/env python3
 """
-Pipeline GIR - segundo job: "ejecutar-grupos" (job manual aprobacion).
+Pipeline GIR - job "ejecutar-grupos-gir" ("pipeline GIR auxiliar").
 
-Este MISMO script se reutiliza para dos casos:
-  1. El job manual "ejecutar-grupos-gir" dentro del pipeline GIR
-     (despues de que gir_preparar_grupos.py comento los grupos en el MR).
-  2. El "pipeline GIR auxiliar", disparado por el evento de MERGE del MR
-     de campania, que simplemente vuelve a correr esta misma logica para
-     seguir avanzando (patron de reconciliacion, sin quedarse bloqueado
-     esperando).
+La aprobacion de la campania es el MERGE real del MR
+(golden-image-refresh-aux -> golden-image-refresh) en GitLab -- no un
+boton de CI. Por eso este job se dispara SOLO:
+
+  1. AUTOMATICAMENTE, justo despues de que alguien aprueba y mergea el
+     MR (GitLab hace push a la rama destino -> CI_PIPELINE_SOURCE ==
+     "push" -> dispara este pipeline solo, sin intervencion humana).
+     Este es el momento que identifica al GIR_ID: se busca el MR mas
+     reciente ya fusionado (state=merged) para ese source/target.
+
+  2. MANUALMENTE en corridas posteriores (CI_PIPELINE_SOURCE == "web"),
+     para seguir el avance/reconciliar el estado de los MRs individuales
+     de cada proyecto, sin necesidad de que haya un nuevo merge cada vez.
+
+En ambos casos, la logica de reconciliacion por proyecto es la misma
+(ver detalle abajo). Este script NUNCA crea ni mergea el MR de
+campania -- eso ya ocurrio para que este pipeline exista.
 
 Que hace, por cada proyecto de cada grupo, en una sola pasada (sin loops
 bloqueantes):
@@ -180,16 +190,23 @@ def create_commit(project_id, branch, commit_message, actions):
     fail(f"Error creando commit en proyecto {project_id}@{branch}: HTTP {status} - {body}")
 
 
-def find_open_merge_request(project_id, source_branch, target_branch):
+def find_latest_merged_merge_request(project_id, source_branch, target_branch):
+    """
+    Busca el MR de campaña MAS RECIENTE ya fusionado para ese par
+    source/target. Este job solo corre despues de que un merge
+    realmente ocurrio (ya sea automaticamente por CI_PIPELINE_SOURCE
+    == "push", o manualmente en una corrida posterior de reconciliacion),
+    asi que buscamos en state=merged, no en state=opened.
+    """
     encoded_project = urllib.parse.quote(str(project_id), safe="")
     params = urllib.parse.urlencode({
-        "state": "opened", "source_branch": source_branch, "target_branch": target_branch,
-        "per_page": 1, "order_by": "created_at", "sort": "desc",
+        "state": "merged", "source_branch": source_branch, "target_branch": target_branch,
+        "per_page": 1, "order_by": "updated_at", "sort": "desc",
     })
     url = f"{CI_API_V4_URL}/projects/{encoded_project}/merge_requests?{params}"
     status, body = api_request("GET", url)
     if status != 200:
-        fail(f"Error buscando MR abierto ({source_branch} -> {target_branch}) en {project_id}: HTTP {status} - {body}")
+        fail(f"Error buscando MR fusionado ({source_branch} -> {target_branch}) en {project_id}: HTTP {status} - {body}")
     if isinstance(body, list) and len(body) > 0:
         return body[0]
     return None
@@ -480,9 +497,9 @@ def resolve_gir_id_and_mr():
             fail(f"GIR_ID_OVERRIDE apunta a un MR que no se pudo consultar: HTTP {status_code} - {mr}")
         return GIR_ID_OVERRIDE, mr
 
-    mr = find_open_merge_request(CI_PROJECT_ID, AUX_BRANCH, TARGET_BRANCH)
+    mr = find_latest_merged_merge_request(CI_PROJECT_ID, AUX_BRANCH, TARGET_BRANCH)
     if mr is None:
-        print(f"No hay un MR abierto ({AUX_BRANCH} -> {TARGET_BRANCH}). Nada que ejecutar.")
+        print(f"No hay ningun MR fusionado ({AUX_BRANCH} -> {TARGET_BRANCH}) todavia. Nada que ejecutar.")
         sys.exit(0)
     return f"GIR-MR{mr['iid']}", mr
 
