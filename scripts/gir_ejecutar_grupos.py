@@ -2,17 +2,29 @@
 """
 Pipeline GIR - job "ejecutar-grupos-gir" (reconciliacion / seguimiento).
 
-La aprobacion de la campania es el MERGE real del MR
-(golden-image-refresh-aux -> golden-image-refresh) en GitLab -- no un
-boton de CI. Este job se dispara:
+La aprobacion de la campania es el MERGE real del MR de campaña:
+
+    source_branch : golden-image-refresh        (developer edita gir.json)
+    target_branch : golden-image-refresh-aux     (rama 100% automatica)
+
+Este job se dispara:
 
   1. AUTOMATICAMENTE, justo despues de que alguien aprueba y mergea el
-     MR (GitLab hace push a la rama destino -> CI_PIPELINE_SOURCE ==
-     "push" -> dispara este pipeline solo, sin intervencion humana).
+     MR (el merge hace push a golden-image-refresh-aux ->
+     CI_PIPELINE_SOURCE == "push"). IMPORTANTE: un push a esa rama NO
+     es por si solo evidencia suficiente de que hubo un merge real
+     aprobado (podria ser cualquier otro push accidental). Por eso,
+     cuando el pipeline viene de un "push", este script primero
+     VERIFICA que el commit actual (CI_COMMIT_SHA) coincida exactamente
+     con el merge_commit_sha del MR de campaña mas reciente ya
+     fusionado. Si no coincide, no se hace nada (no es el merge de
+     aprobacion) y el job termina limpio (exit 0).
 
   2. MANUALMENTE en corridas posteriores (CI_PIPELINE_SOURCE == "web"),
      para seguir el avance/reconciliar el estado de los MRs individuales
      de cada proyecto, sin necesidad de que haya un nuevo merge cada vez.
+     En este caso NO se exige la verificacion de merge_commit_sha (un
+     humano decidio explicitamente correrlo).
 
 Que hace, por cada proyecto de cada grupo, en una sola pasada (sin loops
 bloqueantes):
@@ -25,15 +37,11 @@ bloqueantes):
         activo (running/pending). Si hay, no duplica. Si no, dispara uno.
       status pasa a "gir_running".
 
-      NOTA: el disparo INICIAL de cada grupo normalmente ya lo hizo el
-      job "comenzar-ejecucion" (que crea/recrea la rama en frio y
-      dispara el pipeline por grupo). Esta rama "pending" aqui es un
-      respaldo por si algun proyecto quedo sin procesar.
-
   status == "gir_running":
       - Consulta el estado actual del pipeline GIR registrado.
       - Busca si ya existe un Merge Request con source_branch=
-        "golden-image-refresh" en ese proyecto.
+        "golden-image-refresh" en ese proyecto (el MR individual que el
+        propio pipeline GIR de esa app genera hacia su rama principal).
           Encontrado y "opened"  -> status "waiting_approval".
           Encontrado y "merged"  -> status "merged".
           Encontrado y "closed"  -> status "failed".
@@ -72,8 +80,11 @@ CI_API_V4_URL = os.getenv("CI_API_V4_URL", "").strip().rstrip("/")
 ACCESS_TOKEN = os.getenv("ACCESS_TOKEN", "").strip()
 CI_PROJECT_ID = os.getenv("CI_PROJECT_ID", "").strip()
 
-AUX_BRANCH = os.getenv("AUX_BRANCH", "golden-image-refresh-aux").strip()
-TARGET_BRANCH = os.getenv("TARGET_BRANCH", "golden-image-refresh").strip()
+# Direccion oficial del MR de campania (ver gir_preparar_grupos.py):
+#   source = golden-image-refresh      (developer edita gir.json)
+#   target = golden-image-refresh-aux  (rama automatica, dispara ejecucion)
+CAMPAIGN_SOURCE_BRANCH = os.getenv("CAMPAIGN_SOURCE_BRANCH", "golden-image-refresh").strip()
+CAMPAIGN_TARGET_BRANCH = os.getenv("CAMPAIGN_TARGET_BRANCH", "golden-image-refresh-aux").strip()
 GIR_BRANCH_NAME = os.getenv("GIR_BRANCH_NAME", "golden-image-refresh").strip()
 
 DATOS_ORQUESTADOR_PROJECT_ID = os.getenv("DATOS_ORQUESTADOR_PROJECT_ID", "").strip()
@@ -173,8 +184,7 @@ def create_commit(project_id, branch, commit_message, actions):
 def find_latest_merged_merge_request(project_id, source_branch, target_branch):
     """
     Busca el MR de campaña MAS RECIENTE ya fusionado para ese par
-    source/target. Este job solo corre despues de que un merge
-    realmente ocurrio.
+    source/target.
     """
     encoded_project = urllib.parse.quote(str(project_id), safe="")
     params = urllib.parse.urlencode({
@@ -306,6 +316,9 @@ def process_gir_running(project_entry):
 
     pipeline_status = project_entry["gir_pipeline"]["status"]
 
+    # Buscamos el MR SIN filtrar por target (puede ir a cualquier rama
+    # segun default_branch original del proyecto), pero SI filtrando
+    # por source_branch=golden-image-refresh, sin importar el estado.
     encoded_project = urllib.parse.quote(str(project_id), safe="")
     params = urllib.parse.urlencode({
         "source_branch": branch_name, "per_page": 1,
@@ -464,10 +477,28 @@ def resolve_gir_id_and_mr():
             fail(f"GIR_ID_OVERRIDE apunta a un MR que no se pudo consultar: HTTP {status_code} - {mr}")
         return GIR_ID_OVERRIDE, mr
 
-    mr = find_latest_merged_merge_request(CI_PROJECT_ID, AUX_BRANCH, TARGET_BRANCH)
+    mr = find_latest_merged_merge_request(CI_PROJECT_ID, CAMPAIGN_SOURCE_BRANCH, CAMPAIGN_TARGET_BRANCH)
     if mr is None:
-        print(f"No hay ningun MR fusionado ({AUX_BRANCH} -> {TARGET_BRANCH}) todavia. Nada que ejecutar.")
+        print(f"No hay ningun MR fusionado ({CAMPAIGN_SOURCE_BRANCH} -> {CAMPAIGN_TARGET_BRANCH}) todavia. Nada que ejecutar.")
         sys.exit(0)
+
+    pipeline_source = os.getenv("CI_PIPELINE_SOURCE", "").strip()
+    if pipeline_source == "push":
+        # Un push a la rama automatica NO es por si solo evidencia de
+        # que hubo un merge real aprobado. Verificamos que el commit
+        # actual sea EXACTAMENTE el merge_commit_sha de este MR.
+        current_sha = os.getenv("CI_COMMIT_SHA", "").strip()
+        merge_sha = mr.get("merge_commit_sha")
+        if not current_sha or not merge_sha or current_sha != merge_sha:
+            print(
+                f"Este push (sha={current_sha or '?'}) NO corresponde al "
+                f"merge_commit_sha del MR de campaña !{mr['iid']} "
+                f"(merge_commit_sha={merge_sha or '?'}). No es el merge de "
+                "aprobacion de la campaña; no se hace nada."
+            )
+            sys.exit(0)
+        print(f"Verificado: este push SI corresponde al merge del MR de campaña !{mr['iid']}")
+
     return f"GIR-MR{mr['iid']}", mr
 
 

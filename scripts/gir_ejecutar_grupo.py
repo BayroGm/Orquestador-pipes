@@ -8,17 +8,20 @@ gir_generar_ejecucion_grupos.py. Recibe dos variables:
   ID_GROUP  -> el group_id que le toca procesar a ESTE job (ej: "G01")
 
 Que hace, por cada proyecto que pertenece a ese grupo:
-  1. Verifica si existe la rama "golden-image-refresh" en el proyecto.
-       NO existe -> la crea desde el default_branch del proyecto
-                    (ya guardado en el JSON, sin necesidad de otra
-                    llamada a la API).
+  1. Verifica si existe la rama "golden-image-refresh" en el proyecto
+     de APLICACION (esto es una rama distinta, en un repo distinto, al
+     par golden-image-refresh / golden-image-refresh-aux del repo
+     orquestador -- coinciden en nombre por convencion, no son la
+     misma rama).
+       NO existe -> la crea desde el default_branch del proyecto (ya
+                    guardado en el JSON, sin necesidad de otra llamada
+                    a la API).
        SI existe -> la BORRA y la vuelve a crear (arranque en frio,
                     tal como se pidio: cada corrida de este job deja
                     la rama limpia, sin importar lo que tuviera antes).
   2. Dispara un pipeline nuevo en esa rama (siempre, ya que la rama se
-     acaba de recrear, no puede haber un pipeline previo corriendo
-     sobre el commit anterior que valga la pena reutilizar).
-  3. Marca el proyecto como "gir_running", reinicia attempt+1, y
+     acaba de recrear).
+  3. Marca el proyecto como "gir_running", incrementa attempt, y
      limpia cualquier referencia vieja de merge_request/main_pipeline
      (quedaron obsoletas porque la rama se recreo desde cero).
 
@@ -26,19 +29,15 @@ IMPORTANTE sobre concurrencia: varios jobs "grupo-<id>" pueden
 generarse y programarse para correr al mismo tiempo (uno por grupo).
 Todos ellos leen y escriben el MISMO archivo
 ejecuciones-pendientes.json en datos_orquestador. Para evitar que dos
-jobs se pisen al hacer commit (uno sobreescribiendo los cambios del
-otro), el .gitlab-ci.yml generado les asigna a TODOS el mismo
-`resource_group`, lo que hace que GitLab los ejecute de a uno a la vez
-(en cola), nunca en paralelo real, aunque conceptualmente representen
-grupos distintos.
+jobs se pisen al hacer commit, el .gitlab-ci.yml generado les asigna a
+TODOS el mismo `resource_group`, lo que hace que GitLab los ejecute de
+a uno a la vez (en cola), nunca en paralelo real.
 
 NOTA: si vuelves a correr "comenzar-ejecucion" despues de que algunos
 proyectos del grupo ya se hayan fusionado (merged), este job los va a
 re-procesar de todas formas (recrea su rama y dispara un pipeline
 nuevo), porque procesa TODOS los proyectos del grupo sin distinguir
-su status actual. Esto es intencional segun lo solicitado, pero vale
-la pena tenerlo presente antes de re-ejecutar un grupo que ya tuvo
-proyectos completados.
+su status actual. Esto es intencional segun lo solicitado.
 
 Solo libreria estandar.
 """
@@ -84,10 +83,6 @@ def log_block(title, lines):
 def now_iso():
     return datetime.now(timezone.utc).isoformat()
 
-
-# ─────────────────────────────────────────
-# Cliente API GitLab (urllib puro)
-# ─────────────────────────────────────────
 
 def api_request(method, url, payload=None, expect_json=True, max_retries=3):
     data_bytes = None
@@ -198,10 +193,6 @@ def create_mr_note(project_id, mr_iid, body_text):
     return body
 
 
-# ─────────────────────────────────────────
-# Logica principal: recrear rama + disparar pipeline, por proyecto
-# ─────────────────────────────────────────
-
 def process_project(project_entry):
     project_id = project_entry["project_id"]
     branch_name = project_entry["gir_branch"]["name"]
@@ -236,8 +227,6 @@ def process_project(project_entry):
         "status": pipeline.get("status"),
         "attempt": previous_attempt + 1,
     }
-    # La rama se recreo desde cero: cualquier MR/pipeline de main previo
-    # queda obsoleto.
     project_entry["merge_request"] = {
         "iid": None, "reference": None, "url": None, "state": None, "merge_commit_sha": None,
     }

@@ -1,24 +1,35 @@
 # =============================================================================
 # Pipeline GIR (Golden Image Refresh)
 # =============================================================================
-# La aprobacion de la campania es el MERGE REAL del MR en GitLab
-# (golden-image-refresh-aux -> golden-image-refresh), no un boton de CI.
+# La aprobacion de la campania es el MERGE REAL del MR en GitLab:
+#
+#     source_branch : golden-image-refresh        (developer edita
+#                                                    Golden-Image-Refresh/gir.json
+#                                                    aqui, en la raiz de este repo)
+#     target_branch : golden-image-refresh-aux     (rama 100% automatica,
+#                                                    NADIE la edita a mano;
+#                                                    solo recibe el push del
+#                                                    merge aprobado, y ESO es
+#                                                    lo que dispara la ejecucion)
 #
 #   merge_request_event  -> preparar-grupos-gir
-#       Corre mientras el MR sigue ABIERTO. Solo arma/actualiza los
-#       grupos en datos_orquestador y comenta en el MR. NO toca
-#       proyectos de aplicacion.
+#       Corre mientras el MR (golden-image-refresh -> golden-image-refresh-aux)
+#       sigue ABIERTO. Solo arma/actualiza los grupos en datos_orquestador y
+#       comenta en el MR. NO toca proyectos de aplicacion.
 #
-#   push (en la rama golden-image-refresh)  -> ejecutar-grupos-gir (AUTOMATICO)
-#       Ocurre cuando el MR se aprueba y mergea de verdad. Hace
-#       reconciliacion de estado (MRs individuales, merges, reintentos).
+#   push (en la rama golden-image-refresh-aux)  -> ejecutar-grupos-gir (AUTOMATICO)
+#       Ocurre cuando el MR se aprueba y mergea de verdad. IMPORTANTE: un
+#       push a esa rama no es por si solo evidencia suficiente -- el script
+#       verifica que el commit actual sea EXACTAMENTE el merge_commit_sha
+#       del MR de campania mas reciente, antes de hacer nada.
 #
 #   push / web  -> comenzar-ejecucion + trigger-ejecucion-grupos
 #       "comenzar-ejecucion" (MANUAL): genera UN job por cada grupo de
 #       la campania ya aprobada, y los deja listos en un child pipeline.
 #       "trigger-ejecucion-grupos": dispara ese child pipeline. Cada job
-#       generado (uno por grupo) crea/recrea la rama golden-image-refresh
-#       de cada proyecto de ese grupo y dispara su pipeline GIR.
+#       generado (uno por grupo) borra/recrea la rama golden-image-refresh
+#       de cada proyecto de ese grupo (en SUS PROPIOS repos, no en este) y
+#       dispara su pipeline GIR.
 # =============================================================================
 
 default:
@@ -30,10 +41,14 @@ stages:
   - ejecutar-grupos
 
 variables:
-  # --- este repositorio (orchestator) ---
-  AUX_BRANCH: "golden-image-refresh-aux"
-  TARGET_BRANCH: "golden-image-refresh"
+  # --- direccion oficial del MR de campania, en ESTE repositorio ---
+  CAMPAIGN_SOURCE_BRANCH: "golden-image-refresh"
+  CAMPAIGN_TARGET_BRANCH: "golden-image-refresh-aux"
   GIR_JSON_PATH: "Golden-Image-Refresh/gir.json"
+
+  # --- nombre de la rama que se crea/recrea en CADA proyecto de aplicacion
+  #     (repos distintos a este; coincide de nombre por convencion, no es
+  #     la misma rama que golden-image-refresh de este repo) ---
   GIR_BRANCH_NAME: "golden-image-refresh"
 
   # --- datos_orquestador (ahi vive todo lo generado por los pipelines:
@@ -49,17 +64,22 @@ variables:
 
   GIT_SSL_NO_VERIFY: "true"
 
-# Restringe que solo se creen pipelines en estos escenarios (evita
-# pipelines "vacios" disparados por cualquier otro push/branch).
+# Restringe que solo se creen pipelines en estos escenarios, y que el
+# pipeline de Merge Request SOLO se cree para el MR de campania real
+# (golden-image-refresh -> golden-image-refresh-aux), no para cualquier
+# otro MR que exista en este repo.
 workflow:
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $TARGET_BRANCH'
-    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $TARGET_BRANCH'
+    - if: >-
+        $CI_PIPELINE_SOURCE == "merge_request_event" &&
+        $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == $CAMPAIGN_SOURCE_BRANCH &&
+        $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CAMPAIGN_TARGET_BRANCH
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CAMPAIGN_TARGET_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $CAMPAIGN_TARGET_BRANCH'
 
 # ─────────────────────────────────────────
 # STAGE: preparar
-# Corre SOLO como pipeline de Merge Request (mientras el MR sigue
+# Corre SOLO como pipeline del MR de campania real (mientras siga
 # abierto). Arma/actualiza los grupos en datos_orquestador y comenta
 # en el propio MR. Nunca toca proyectos de aplicacion.
 # ─────────────────────────────────────────
@@ -69,7 +89,10 @@ preparar-grupos-gir:
   image:
     name: quay.ocp.banorte.com/base/helm:git
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: >-
+        $CI_PIPELINE_SOURCE == "merge_request_event" &&
+        $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == $CAMPAIGN_SOURCE_BRANCH &&
+        $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CAMPAIGN_TARGET_BRANCH
   script:
     - python3 --version
     - python3 scripts/gir_preparar_grupos.py
@@ -78,7 +101,9 @@ preparar-grupos-gir:
 # STAGE: ejecutar
 # "pipeline GIR auxiliar" de reconciliacion: revisa MRs individuales,
 # detecta merges, reintenta fallidos.
-#   - AUTOMATICO justo despues del merge real del MR de campania.
+#   - AUTOMATICO justo despues del merge real del MR de campania
+#     (el script verifica CI_COMMIT_SHA == merge_commit_sha antes de
+#     hacer cualquier cosa).
 #   - MANUAL en corridas posteriores, para seguir el avance.
 # ─────────────────────────────────────────
 
@@ -87,7 +112,10 @@ ejecutar-grupos-gir:
   image:
     name: quay.ocp.banorte.com/base/helm:git
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CAMPAIGN_TARGET_BRANCH'
+      when: on_success
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $CAMPAIGN_TARGET_BRANCH'
+      when: manual
   script:
     - python3 --version
     - python3 scripts/gir_ejecutar_grupos.py
@@ -97,14 +125,13 @@ ejecutar-grupos-gir:
 # Job MANUAL "comenzar-ejecucion": genera un job por cada grupo de la
 # campania ya aprobada (ejecuciones-pendientes.json), y lo deja como
 # artifact. El job "trigger-ejecucion-grupos" dispara ese archivo como
-# child pipeline (mismo patron que generate-run-job / trigger-run-*
-# que ya usan en otros repos).
+# child pipeline.
 #
-# Cada job generado ("grupo-g01", "grupo-g02", ...) crea/recrea la
-# rama golden-image-refresh de cada proyecto de ESE grupo y dispara su
-# pipeline GIR. Todos comparten el mismo resource_group para que
-# GitLab los ejecute en cola (uno a la vez) y nunca se pisen al
-# escribir ejecuciones-pendientes.json.
+# Cada job generado ("grupo-g01", "grupo-g02", ...) borra/recrea la
+# rama golden-image-refresh de cada proyecto de ESE grupo (en el repo
+# de esa aplicacion) y dispara su pipeline GIR. Todos comparten el
+# mismo resource_group para que GitLab los ejecute en cola (uno a la
+# vez) y nunca se pisen al escribir ejecuciones-pendientes.json.
 # ─────────────────────────────────────────
 
 comenzar-ejecucion:
@@ -112,7 +139,10 @@ comenzar-ejecucion:
   image:
     name: quay.ocp.banorte.com/base/helm:git
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CAMPAIGN_TARGET_BRANCH'
+      when: manual
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $CAMPAIGN_TARGET_BRANCH'
+      when: manual
   script:
     - python3 --version
     - python3 scripts/gir_generar_ejecucion_grupos.py
@@ -127,7 +157,10 @@ trigger-ejecucion-grupos:
     - job: comenzar-ejecucion
       artifacts: true
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CAMPAIGN_TARGET_BRANCH'
+      when: on_success
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $CAMPAIGN_TARGET_BRANCH'
+      when: on_success
   trigger:
     include:
       - artifact: ejecutar-grupos-child.yml

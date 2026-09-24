@@ -3,10 +3,17 @@
 Pipeline GIR - job "preparar-grupos-gir".
 
 Corre UNICAMENTE como pipeline de Merge Request (CI_PIPELINE_SOURCE ==
-"merge_request_event"): es decir, mientras el MR
-(golden-image-refresh-aux -> golden-image-refresh) siga ABIERTO. Se
-dispara solo con cada push a la rama origen del MR, o manualmente desde
-la pestaña "Pipelines" del propio MR en GitLab.
+"merge_request_event"), y SOLO para el MR de campaña real:
+
+    source_branch : golden-image-refresh        (ahi vive gir.json,
+                                                   ahi edita el developer)
+    target_branch : golden-image-refresh-aux     (rama 100% automatica,
+                                                   nadie la edita a mano;
+                                                   solo recibe el push
+                                                   del merge aprobado)
+
+Se dispara con cada push a la rama origen (golden-image-refresh), o
+manualmente desde la pestaña "Pipelines" del propio MR en GitLab.
 
 La aprobacion REAL de la campania no es un boton de CI: es el MERGE
 del MR (con revisores/aprobadores nativos de GitLab, si el proyecto
@@ -16,16 +23,21 @@ para que se pueda revisar antes de aprobar.
 
 Que hace, en orden:
   1. Toma el MR desde las variables predefinidas de GitLab
-     (CI_MERGE_REQUEST_IID, CI_MERGE_REQUEST_SOURCE_BRANCH_NAME) -- no
-     hace falta buscarlo por API, ya estamos corriendo DENTRO de ese MR.
-  2. Lee Golden-Image-Refresh/gir.json desde la rama origen del MR.
-     Formato esperado:
+     (CI_MERGE_REQUEST_IID, CI_MERGE_REQUEST_SOURCE_BRANCH_NAME,
+     CI_MERGE_REQUEST_TARGET_BRANCH_NAME) -- no hace falta buscarlo por
+     API, ya estamos corriendo DENTRO de ese MR.
+  2. Valida que el source/target coincidan EXACTAMENTE con
+     CAMPAIGN_SOURCE_BRANCH / CAMPAIGN_TARGET_BRANCH (defensa extra,
+     por si algun dia se abre un MR distinto en este mismo repo y por
+     error dispara este job).
+  3. Lee Golden-Image-Refresh/gir.json desde la rama origen del MR
+     (golden-image-refresh). Formato esperado:
          {"comentarios": "texto libre", "apps": [102, 100, ...]}
      "comentarios" es solo informativo (no se usa en la logica).
-  3. Valida "apps": lista de project_id enteros positivos, sin duplicados.
-  4. Genera el GIR_ID = GIR-MR<iid_del_mr> (estable mientras el MR siga
+  4. Valida "apps": lista de project_id enteros positivos, sin duplicados.
+  5. Genera el GIR_ID = GIR-MR<iid_del_mr> (estable mientras el MR siga
      abierto, sin importar cuantas veces se corra este pipeline).
-  5. Busca si ya existe una campania para ese GIR_ID en datos_orquestador:
+  6. Busca si ya existe una campania para ese GIR_ID en datos_orquestador:
        Golden-Image-Refresh/<GIR_ID>/ejecuciones-pendientes.json
        NO existe -> la crea desde cero, agrupando "apps" en chunks de
                     CHUNK_SIZE.
@@ -35,13 +47,12 @@ Que hace, en orden:
                     de "rechazo": el developer agrega/quita apps y
                     vuelve a correr el pipeline, sin tocar el progreso
                     de los proyectos que ya se habian procesado).
-  6. Publica un COMENTARIO (nota) en el MR con el detalle de los grupos
+  7. Publica un COMENTARIO (nota) en el MR con el detalle de los grupos
      actuales de la campania.
 
 Este script NO crea el MR (eso se hace manualmente desde la UI de
 GitLab), NO crea ramas GIR en proyectos de aplicacion, y NO dispara
-ningun pipeline GIR individual. Eso ocurre en gir_generar_ejecucion_grupos.py
-y gir_ejecutar_grupo.py.
+ningun pipeline GIR individual.
 
 Solo libreria estandar (sin requests/pytest).
 """
@@ -61,8 +72,11 @@ CI_API_V4_URL = os.getenv("CI_API_V4_URL", "").strip().rstrip("/")
 ACCESS_TOKEN = os.getenv("ACCESS_TOKEN", "").strip()
 CI_PROJECT_ID = os.getenv("CI_PROJECT_ID", "").strip()
 
-AUX_BRANCH = os.getenv("AUX_BRANCH", "golden-image-refresh-aux").strip()
-TARGET_BRANCH = os.getenv("TARGET_BRANCH", "golden-image-refresh").strip()
+# Direccion oficial del MR de campania:
+#   source = golden-image-refresh      (el developer edita gir.json aqui)
+#   target = golden-image-refresh-aux  (rama automatica, solo recibe merges)
+CAMPAIGN_SOURCE_BRANCH = os.getenv("CAMPAIGN_SOURCE_BRANCH", "golden-image-refresh").strip()
+CAMPAIGN_TARGET_BRANCH = os.getenv("CAMPAIGN_TARGET_BRANCH", "golden-image-refresh-aux").strip()
 GIR_JSON_PATH = os.getenv("GIR_JSON_PATH", "Golden-Image-Refresh/gir.json").strip()
 
 DATOS_ORQUESTADOR_PROJECT_ID = os.getenv("DATOS_ORQUESTADOR_PROJECT_ID", "").strip()
@@ -321,6 +335,7 @@ def build_fresh_campaign(gir_id, mr, comentarios, projects, chunk_size, source_b
             "source_branch": source_branch,
             "target_branch": target_branch,
             "head_sha": mr.get("sha"),
+            "merge_commit_sha": mr.get("merge_commit_sha"),
             "state": mr.get("state"),
         },
         "groups": groups,
@@ -360,6 +375,7 @@ def reconcile_campaign(existing_doc, mr, comentarios, all_valid_ids, chunk_size)
     existing_doc["total_projects"] = sum(len(g["projects"]) for g in existing_doc["groups"])
     existing_doc["campaign_merge_request"].update({
         "head_sha": mr.get("sha"),
+        "merge_commit_sha": mr.get("merge_commit_sha"),
         "state": mr.get("state"),
     })
     return existing_doc
@@ -380,7 +396,10 @@ def build_mr_comment(execution_document):
         for project in group["projects"]:
             lines.append(f"- `{project['project_id']}` {project['project_name']} — `{project['status']}`")
         lines.append("")
-    lines.append("_Corre manualmente el job `comenzar-ejecucion` (despues de aprobar/mergear este MR) para procesar esta campaña._")
+    lines.append(
+        "_El MERGE de este MR es la aprobación real de la campaña: dispara "
+        "automáticamente la ejecución (job `ejecutar-grupos-gir`)._"
+    )
     return "\n".join(lines)
 
 
@@ -409,6 +428,14 @@ def main():
             "(CI_PIPELINE_SOURCE == 'merge_request_event'). "
             f"Se recibio CI_PIPELINE_SOURCE='{pipeline_source}'. "
             "Revisa las 'rules' del job en .gitlab-ci.yml."
+        )
+
+    if source_branch != CAMPAIGN_SOURCE_BRANCH or target_branch != CAMPAIGN_TARGET_BRANCH:
+        fail(
+            f"Este MR no es el MR de campaña GIR esperado. "
+            f"Se esperaba '{CAMPAIGN_SOURCE_BRANCH}' -> '{CAMPAIGN_TARGET_BRANCH}', "
+            f"pero este MR es '{source_branch}' -> '{target_branch}'. "
+            "Este job no debe procesarlo."
         )
 
     print("====================================")

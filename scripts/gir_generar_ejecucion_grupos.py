@@ -5,13 +5,23 @@ Pipeline GIR - job "comenzar-ejecucion" (MANUAL).
 Se corre a mano cuando se quiere iniciar (o reiniciar) el disparo real
 de los pipelines GIR de cada proyecto, agrupados por bloques.
 
+Direccion oficial del MR de campaña (ver gir_preparar_grupos.py):
+    source_branch : golden-image-refresh        (developer edita gir.json)
+    target_branch : golden-image-refresh-aux     (rama 100% automatica)
+
 Que hace:
   1. Ubica el GIR_ID: busca el MR de campaña MAS RECIENTE ya fusionado
-     (golden-image-refresh-aux -> golden-image-refresh). Si no hay
+     (golden-image-refresh -> golden-image-refresh-aux). Si no hay
      ninguno, falla (todavia no hay nada aprobado que ejecutar).
-  2. Lee Golden-Image-Refresh/<GIR_ID>/ejecuciones-pendientes.json desde
+  2. Si el pipeline viene de un "push" (es decir, se disparo justo
+     despues de un merge real), verifica que el commit actual
+     coincida con el merge_commit_sha de ese MR -- misma logica de
+     seguridad que gir_ejecutar_grupos.py, para no reaccionar a un
+     push cualquiera en la rama automatica. Si viene de "web"
+     (alguien lo corrio a mano), no se exige esta verificacion.
+  3. Lee Golden-Image-Refresh/<GIR_ID>/ejecuciones-pendientes.json desde
      datos_orquestador.
-  3. Por cada "group_id" que exista en ese archivo, genera UN job en un
+  4. Por cada "group_id" que exista en ese archivo, genera UN job en un
      archivo YAML (ejecutar-grupos-child.yml), con:
        - variable ID_GROUP = ese group_id
        - variable GIR_ID   = el GIR_ID actual
@@ -20,7 +30,7 @@ Que hace:
          escribiendo al mismo tiempo el mismo ejecuciones-pendientes.json
          (evita condiciones de carrera al hacer commit).
        - script: python3 scripts/gir_ejecutar_grupo.py
-  4. Deja ese archivo como artifact para que el siguiente job
+  5. Deja ese archivo como artifact para que el siguiente job
      ("trigger-ejecucion-grupos") lo dispare como child pipeline.
 
 Este script NO modifica ejecuciones-pendientes.json ni toca ningun
@@ -45,8 +55,8 @@ CI_API_V4_URL = os.getenv("CI_API_V4_URL", "").strip().rstrip("/")
 ACCESS_TOKEN = os.getenv("ACCESS_TOKEN", "").strip()
 CI_PROJECT_ID = os.getenv("CI_PROJECT_ID", "").strip()
 
-AUX_BRANCH = os.getenv("AUX_BRANCH", "golden-image-refresh-aux").strip()
-TARGET_BRANCH = os.getenv("TARGET_BRANCH", "golden-image-refresh").strip()
+CAMPAIGN_SOURCE_BRANCH = os.getenv("CAMPAIGN_SOURCE_BRANCH", "golden-image-refresh").strip()
+CAMPAIGN_TARGET_BRANCH = os.getenv("CAMPAIGN_TARGET_BRANCH", "golden-image-refresh-aux").strip()
 
 DATOS_ORQUESTADOR_PROJECT_ID = os.getenv("DATOS_ORQUESTADOR_PROJECT_ID", "").strip()
 DATOS_ORQUESTADOR_BRANCH = os.getenv("DATOS_ORQUESTADOR_BRANCH", "main").strip()
@@ -135,12 +145,26 @@ def find_latest_merged_merge_request(project_id, source_branch, target_branch):
 def resolve_gir_id():
     if GIR_ID_OVERRIDE:
         return GIR_ID_OVERRIDE
-    mr = find_latest_merged_merge_request(CI_PROJECT_ID, AUX_BRANCH, TARGET_BRANCH)
+
+    mr = find_latest_merged_merge_request(CI_PROJECT_ID, CAMPAIGN_SOURCE_BRANCH, CAMPAIGN_TARGET_BRANCH)
     if mr is None:
         fail(
-            f"No hay ningun MR fusionado ({AUX_BRANCH} -> {TARGET_BRANCH}) todavia. "
+            f"No hay ningun MR fusionado ({CAMPAIGN_SOURCE_BRANCH} -> {CAMPAIGN_TARGET_BRANCH}) todavia. "
             "No hay ninguna campaña aprobada que ejecutar."
         )
+
+    pipeline_source = os.getenv("CI_PIPELINE_SOURCE", "").strip()
+    if pipeline_source == "push":
+        current_sha = os.getenv("CI_COMMIT_SHA", "").strip()
+        merge_sha = mr.get("merge_commit_sha")
+        if not current_sha or not merge_sha or current_sha != merge_sha:
+            fail(
+                f"Este push (sha={current_sha or '?'}) NO corresponde al "
+                f"merge_commit_sha del MR de campaña !{mr['iid']} "
+                f"(merge_commit_sha={merge_sha or '?'}). No se genera nada."
+            )
+        print(f"Verificado: este push SI corresponde al merge del MR de campaña !{mr['iid']}")
+
     return f"GIR-MR{mr['iid']}"
 
 
