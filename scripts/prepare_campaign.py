@@ -283,7 +283,7 @@ def main() -> int:
         print(f"ERROR de configuración: {exc}", file=sys.stderr)
         return 1
 
-    client = GitLabClient(base_url=config.gitlab_base_url, token=config.gitlab_token)
+    client = GitLabClient(base_url=config.gitlab_base_url, token=config.ACCESS_TOKEN)
 
     try:
         run(config, client)

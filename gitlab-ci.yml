@@ -63,7 +63,7 @@ prepare:unit-tests:
 # -----------------------------------------------------------------------
 # Job: ejecuta realmente la preparación de campaña.
 #   - Solo corre en la rama golden-image-refresh.
-#   - Requiere GITLAB_TOKEN configurado como variable protegida/masked
+#   - Requiere ACCESS_TOKEN configurado como variable protegida/masked
 #     en el proyecto o en el grupo (Settings > CI/CD > Variables).
 #     Debe ser un token (personal, de proyecto o de grupo) con scope
 #     `api` y con acceso de al menos Developer/Maintainer en

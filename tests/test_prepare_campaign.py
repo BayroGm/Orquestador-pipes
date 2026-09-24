@@ -84,7 +84,7 @@ class FakeGitLabClient:
 def _base_config(**overrides) -> PrepareConfig:
     defaults = dict(
         gitlab_base_url="https://gitlab.example.com",
-        gitlab_token="fake-token",
+        ACCESS_TOKEN="fake-token",
         datos_orquestador_project="grupo/datos_orquestador",
         datos_orquestador_branch="main",
         gir_json_path="Golden-Image-Refresh/gir.json",

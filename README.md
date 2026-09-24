@@ -54,7 +54,7 @@ python -m pytest tests/ -v
 
 | Variable | Obligatoria | Default | Descripción |
 |---|---|---|---|
-| `GITLAB_TOKEN` | Sí | — | Token con scope `api`. Debe tener acceso de escritura a `datos_orquestador` y a este repo. **Configúrala como variable protegida y enmascarada** en Settings > CI/CD > Variables (a nivel grupo, para reutilizarla en ambos repos). |
+| `ACCESS_TOKEN` | Sí | — | Token con scope `api`. Debe tener acceso de escritura a `datos_orquestador` y a este repo. **Configúrala como variable protegida y enmascarada** en Settings > CI/CD > Variables (a nivel grupo, para reutilizarla en ambos repos). |
 | `DATOS_ORQUESTADOR_PROJECT` | Sí | — | Path del proyecto, ej. `grupo/datos_orquestador`. Puede ser el `project_id` numérico también. |
 | `DATOS_ORQUESTADOR_BRANCH` | No | `main` | Rama donde vive `gir.json` y donde se persisten las campañas. |
 | `GIR_JSON_PATH` | No | `Golden-Image-Refresh/gir.json` | Ruta del archivo que editan los developers. |
@@ -63,7 +63,7 @@ python -m pytest tests/ -v
 | `AUX_POINTER_PATH` | No | `.gir/campaign-pointer.json` | Archivo que el pipeline auxiliar leerá para saber qué campaña procesar. |
 | `CHUNK_SIZE` | No | `20` | Tamaño de cada grupo. |
 
-Variables predefinidas de GitLab usadas automáticamente: `CI_SERVER_URL`,
+Variables predefinidas de GitLab usadas automáticamente: `CI_API_V4_URL`,
 `CI_PROJECT_ID`, `CI_PIPELINE_ID`, `CI_PIPELINE_URL`.
 
 ## Requisitos previos en GitLab (antes de correr el job real)
@@ -71,7 +71,7 @@ Variables predefinidas de GitLab usadas automáticamente: `CI_SERVER_URL`,
 1. Crear la rama `golden-image-refresh-aux` en este repositorio (aunque
    sea vacía / igual a `main`). El job falla con un error claro si no
    existe.
-2. Confirmar que `GITLAB_TOKEN` tenga acceso de escritura (mínimo
+2. Confirmar que `ACCESS_TOKEN` tenga acceso de escritura (mínimo
    Developer) tanto a este repo como a `datos_orquestador`.
 3. Confirmar que `Golden-Image-Refresh/gir.json` ya exista en
    `datos_orquestador` (aunque sea con un solo `project_id` de prueba).

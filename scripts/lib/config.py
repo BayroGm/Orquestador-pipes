@@ -21,7 +21,7 @@ class ConfigError(Exception):
 class PrepareConfig:
     # Conexión a GitLab
     gitlab_base_url: str
-    gitlab_token: str
+    ACCESS_TOKEN: str
 
     # Repositorio de datos (datos_orquestador)
     datos_orquestador_project: str  # project_id o "grupo/datos_orquestador"
@@ -64,8 +64,8 @@ def load_config(env: dict) -> PrepareConfig:
             errors.append(str(exc))
             return ""
 
-    gitlab_base_url = safe_require("CI_SERVER_URL")
-    gitlab_token = safe_require("GITLAB_TOKEN")
+    gitlab_base_url = safe_require("CI_API_V4_URL")
+    ACCESS_TOKEN = safe_require("ACCESS_TOKEN")
     datos_orquestador_project = safe_require("DATOS_ORQUESTADOR_PROJECT")
     orchestrator_project_id = safe_require("CI_PROJECT_ID")
     root_pipeline_id_raw = safe_require("CI_PIPELINE_ID")
@@ -107,7 +107,7 @@ def load_config(env: dict) -> PrepareConfig:
 
     return PrepareConfig(
         gitlab_base_url=gitlab_base_url,
-        gitlab_token=gitlab_token,
+        ACCESS_TOKEN=ACCESS_TOKEN,
         datos_orquestador_project=datos_orquestador_project,
         datos_orquestador_branch=datos_orquestador_branch,
         gir_json_path=gir_json_path,
