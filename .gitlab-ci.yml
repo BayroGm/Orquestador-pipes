@@ -87,10 +87,7 @@ ejecutar-grupos-gir:
   image:
     name: quay.ocp.banorte.com/base/helm:git
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $TARGET_BRANCH'
-      when: on_success
-    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $TARGET_BRANCH'
-      when: manual
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
   script:
     - python3 --version
     - python3 scripts/gir_ejecutar_grupos.py
@@ -115,10 +112,7 @@ comenzar-ejecucion:
   image:
     name: quay.ocp.banorte.com/base/helm:git
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $TARGET_BRANCH'
-      when: manual
-    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $TARGET_BRANCH'
-      when: manual
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
   script:
     - python3 --version
     - python3 scripts/gir_generar_ejecucion_grupos.py
@@ -133,10 +127,7 @@ trigger-ejecucion-grupos:
     - job: comenzar-ejecucion
       artifacts: true
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $TARGET_BRANCH'
-      when: on_success
-    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $TARGET_BRANCH'
-      when: on_success
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
   trigger:
     include:
       - artifact: ejecutar-grupos-child.yml
