@@ -1,24 +1,18 @@
 #!/usr/bin/env python3
 """
-Pipeline GIR - job "ejecutar-grupos-gir" ("pipeline GIR auxiliar").
+Pipeline GIR - job "ejecutar-grupos-gir" (reconciliacion / seguimiento).
 
 La aprobacion de la campania es el MERGE real del MR
 (golden-image-refresh-aux -> golden-image-refresh) en GitLab -- no un
-boton de CI. Por eso este job se dispara SOLO:
+boton de CI. Este job se dispara:
 
   1. AUTOMATICAMENTE, justo despues de que alguien aprueba y mergea el
      MR (GitLab hace push a la rama destino -> CI_PIPELINE_SOURCE ==
      "push" -> dispara este pipeline solo, sin intervencion humana).
-     Este es el momento que identifica al GIR_ID: se busca el MR mas
-     reciente ya fusionado (state=merged) para ese source/target.
 
   2. MANUALMENTE en corridas posteriores (CI_PIPELINE_SOURCE == "web"),
      para seguir el avance/reconciliar el estado de los MRs individuales
      de cada proyecto, sin necesidad de que haya un nuevo merge cada vez.
-
-En ambos casos, la logica de reconciliacion por proyecto es la misma
-(ver detalle abajo). Este script NUNCA crea ni mergea el MR de
-campania -- eso ya ocurrio para que este pipeline exista.
 
 Que hace, por cada proyecto de cada grupo, en una sola pasada (sin loops
 bloqueantes):
@@ -28,44 +22,37 @@ bloqueantes):
           NO existe -> la crea a partir de su default_branch.
           SI existe -> la reutiliza.
       - Verifica si ya hay un pipeline reciente en esa rama que siga
-        activo (running/pending).
-          SI hay -> no duplica, solo registra ese pipeline y pasa a
-                    status "gir_running".
-          NO hay -> dispara un pipeline nuevo en esa rama.
+        activo (running/pending). Si hay, no duplica. Si no, dispara uno.
       status pasa a "gir_running".
+
+      NOTA: el disparo INICIAL de cada grupo normalmente ya lo hizo el
+      job "comenzar-ejecucion" (que crea/recrea la rama en frio y
+      dispara el pipeline por grupo). Esta rama "pending" aqui es un
+      respaldo por si algun proyecto quedo sin procesar.
 
   status == "gir_running":
       - Consulta el estado actual del pipeline GIR registrado.
       - Busca si ya existe un Merge Request con source_branch=
         "golden-image-refresh" en ese proyecto.
           Encontrado y "opened"  -> status "waiting_approval".
-          Encontrado y "merged"  -> status "merged" (+ intenta ubicar el
-                                     pipeline de la rama destino via el
-                                     merge_commit_sha).
+          Encontrado y "merged"  -> status "merged".
           Encontrado y "closed"  -> status "failed".
-          No encontrado todavia  -> se queda en "gir_running" (aun no
-                                     se crea el MR individual).
+          No encontrado todavia  -> se queda en "gir_running".
       - Si el pipeline GIR fallo o se cancelo -> status "failed".
 
   status == "waiting_approval":
-      - Vuelve a consultar ese mismo MR individual: si ya se mergeo,
-        merged. Si se cerro sin merge, failed. Si sigue abierto, se
-        queda igual.
+      - Vuelve a consultar ese mismo MR individual.
 
   status == "failed":
-      - Si retry_count < GIR_MAX_RETRIES: se reinicia a "pending"
-        (se reintentara en ESTA MISMA pasada) y se incrementa
-        retry_count.
-      - Si ya alcanzo el maximo de reintentos, se deja en "failed"
-        para intervencion manual.
+      - Si retry_count < GIR_MAX_RETRIES: se reinicia a "pending" y se
+        reintenta EN ESTA MISMA pasada.
 
   status == "merged":
-      - No se toca (ya esta completo).
+      - No se toca.
 
-Al final:
-  - Se recalcula el status de cada grupo y de la campania completa.
-  - Se persiste ejecuciones-pendientes.json en un solo commit.
-  - Se publica un comentario de resumen en el MR de campania.
+Al final: se recalcula el status de cada grupo/campania, se persiste
+ejecuciones-pendientes.json en un solo commit, y se publica un
+comentario de resumen en el MR de campania.
 
 Solo libreria estandar (sin requests/pytest).
 """
@@ -93,9 +80,6 @@ DATOS_ORQUESTADOR_PROJECT_ID = os.getenv("DATOS_ORQUESTADOR_PROJECT_ID", "").str
 DATOS_ORQUESTADOR_BRANCH = os.getenv("DATOS_ORQUESTADOR_BRANCH", "main").strip()
 GIR_DATA_DIR = os.getenv("GIR_DATA_DIR", "Golden-Image-Refresh").strip()
 
-# Override opcional: si se corre este job "a mano" para un GIR_ID
-# especifico (por ejemplo, si en algun momento hubiera mas de un MR
-# abierto simultaneo, lo cual no deberia ser lo normal).
 GIR_ID_OVERRIDE = os.getenv("GIR_ID_OVERRIDE", "").strip()
 
 GIR_MAX_RETRIES = int(os.getenv("GIR_MAX_RETRIES", "2").strip() or "2")
@@ -115,10 +99,6 @@ def log_block(title, lines):
         print(f"  - {line}")
     print()
 
-
-# ─────────────────────────────────────────
-# Cliente API GitLab (urllib puro)
-# ─────────────────────────────────────────
 
 def api_request(method, url, payload=None, expect_json=True, max_retries=3):
     data_bytes = None
@@ -194,9 +174,7 @@ def find_latest_merged_merge_request(project_id, source_branch, target_branch):
     """
     Busca el MR de campaña MAS RECIENTE ya fusionado para ese par
     source/target. Este job solo corre despues de que un merge
-    realmente ocurrio (ya sea automaticamente por CI_PIPELINE_SOURCE
-    == "push", o manualmente en una corrida posterior de reconciliacion),
-    asi que buscamos en state=merged, no en state=opened.
+    realmente ocurrio.
     """
     encoded_project = urllib.parse.quote(str(project_id), safe="")
     params = urllib.parse.urlencode({
@@ -271,10 +249,6 @@ ACTIVE_PIPELINE_STATUSES = {"created", "waiting_for_resource", "preparing", "pen
 TERMINAL_FAILED_PIPELINE_STATUSES = {"failed", "canceled", "skipped"}
 
 
-# ─────────────────────────────────────────
-# Logica de reconciliacion por proyecto
-# ─────────────────────────────────────────
-
 def now_iso():
     return datetime.now(timezone.utc).isoformat()
 
@@ -332,9 +306,6 @@ def process_gir_running(project_entry):
 
     pipeline_status = project_entry["gir_pipeline"]["status"]
 
-    # Buscamos el MR SIN filtrar por target (puede ir a cualquier rama
-    # segun default_branch original del proyecto), pero SI filtrando
-    # por source_branch=golden-image-refresh, sin importar el estado.
     encoded_project = urllib.parse.quote(str(project_id), safe="")
     params = urllib.parse.urlencode({
         "source_branch": branch_name, "per_page": 1,
@@ -482,10 +453,6 @@ def build_summary_comment(execution_document):
     lines.append(f"Estado general de la campaña: **{execution_document['status']}**")
     return "\n".join(lines)
 
-
-# ─────────────────────────────────────────
-# main
-# ─────────────────────────────────────────
 
 def resolve_gir_id_and_mr():
     if GIR_ID_OVERRIDE:

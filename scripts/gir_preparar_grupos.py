@@ -38,9 +38,10 @@ Que hace, en orden:
   6. Publica un COMENTARIO (nota) en el MR con el detalle de los grupos
      actuales de la campania.
 
-Este script NO crea el MR (eso ahora se hace manualmente desde la UI de
+Este script NO crea el MR (eso se hace manualmente desde la UI de
 GitLab), NO crea ramas GIR en proyectos de aplicacion, y NO dispara
-ningun pipeline GIR individual. Eso ocurre en gir_ejecutar_grupos.py.
+ningun pipeline GIR individual. Eso ocurre en gir_generar_ejecucion_grupos.py
+y gir_ejecutar_grupo.py.
 
 Solo libreria estandar (sin requests/pytest).
 """
@@ -379,7 +380,7 @@ def build_mr_comment(execution_document):
         for project in group["projects"]:
             lines.append(f"- `{project['project_id']}` {project['project_name']} — `{project['status']}`")
         lines.append("")
-    lines.append("_Corre manualmente el job `ejecutar-grupos-gir` para procesar esta campaña._")
+    lines.append("_Corre manualmente el job `comenzar-ejecucion` (despues de aprobar/mergear este MR) para procesar esta campaña._")
     return "\n".join(lines)
 
 

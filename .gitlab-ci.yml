@@ -3,23 +3,22 @@
 # =============================================================================
 # La aprobacion de la campania es el MERGE REAL del MR en GitLab
 # (golden-image-refresh-aux -> golden-image-refresh), no un boton de CI.
-# Por eso los 2 jobs se distinguen por CI_PIPELINE_SOURCE, no por "when: manual":
 #
 #   merge_request_event  -> preparar-grupos-gir
-#       Corre mientras el MR sigue ABIERTO (cada push a la rama origen,
-#       o "Run pipeline" desde la pestaña Pipelines del MR). Solo arma/
-#       actualiza los grupos y comenta en el MR. NO toca proyectos de apps.
+#       Corre mientras el MR sigue ABIERTO. Solo arma/actualiza los
+#       grupos en datos_orquestador y comenta en el MR. NO toca
+#       proyectos de aplicacion.
 #
 #   push (en la rama golden-image-refresh)  -> ejecutar-grupos-gir (AUTOMATICO)
-#       Esto SOLO ocurre cuando el MR se aprueba y mergea de verdad (el
-#       merge hace push a la rama destino). Es el equivalente al antiguo
-#       "pipeline GIR auxiliar": dispara ramas/pipelines GIR por proyecto.
+#       Ocurre cuando el MR se aprueba y mergea de verdad. Hace
+#       reconciliacion de estado (MRs individuales, merges, reintentos).
 #
-#   web (Run pipeline manual en golden-image-refresh, ya con el MR mergeado)
-#       -> ejecutar-grupos-gir (MANUAL)
-#       Permite volver a correr la reconciliacion las veces que haga
-#       falta para seguir el avance de los MRs individuales, sin
-#       necesitar un nuevo merge cada vez.
+#   push / web  -> comenzar-ejecucion + trigger-ejecucion-grupos
+#       "comenzar-ejecucion" (MANUAL): genera UN job por cada grupo de
+#       la campania ya aprobada, y los deja listos en un child pipeline.
+#       "trigger-ejecucion-grupos": dispara ese child pipeline. Cada job
+#       generado (uno por grupo) crea/recrea la rama golden-image-refresh
+#       de cada proyecto de ese grupo y dispara su pipeline GIR.
 # =============================================================================
 
 default:
@@ -28,6 +27,7 @@ default:
 stages:
   - preparar
   - ejecutar
+  - ejecutar-grupos
 
 variables:
   # --- este repositorio (orchestator) ---
@@ -45,10 +45,11 @@ variables:
   # --- parametros de campania ---
   CHUNK_SIZE: "20"
   GIR_MAX_RETRIES: "2"
+  GIR_RUNNER_TAGS: "qro"
 
   GIT_SSL_NO_VERIFY: "true"
 
-# Restringe que solo se creen pipelines en estos 3 escenarios (evita
+# Restringe que solo se creen pipelines en estos escenarios (evita
 # pipelines "vacios" disparados por cualquier otro push/branch).
 workflow:
   rules:
@@ -74,12 +75,11 @@ preparar-grupos-gir:
     - python3 scripts/gir_preparar_grupos.py
 
 # ─────────────────────────────────────────
-# STAGE: ejecutar ("pipeline GIR auxiliar")
-# Dispara ramas/pipelines GIR por proyecto, revisa MRs individuales,
+# STAGE: ejecutar
+# "pipeline GIR auxiliar" de reconciliacion: revisa MRs individuales,
 # detecta merges, reintenta fallidos.
 #   - AUTOMATICO justo despues del merge real del MR de campania.
-#   - MANUAL en corridas posteriores, para seguir el avance sin
-#     necesitar un nuevo merge cada vez.
+#   - MANUAL en corridas posteriores, para seguir el avance.
 # ─────────────────────────────────────────
 
 ejecutar-grupos-gir:
@@ -94,3 +94,51 @@ ejecutar-grupos-gir:
   script:
     - python3 --version
     - python3 scripts/gir_ejecutar_grupos.py
+
+# ─────────────────────────────────────────
+# STAGE: ejecutar-grupos
+# Job MANUAL "comenzar-ejecucion": genera un job por cada grupo de la
+# campania ya aprobada (ejecuciones-pendientes.json), y lo deja como
+# artifact. El job "trigger-ejecucion-grupos" dispara ese archivo como
+# child pipeline (mismo patron que generate-run-job / trigger-run-*
+# que ya usan en otros repos).
+#
+# Cada job generado ("grupo-g01", "grupo-g02", ...) crea/recrea la
+# rama golden-image-refresh de cada proyecto de ESE grupo y dispara su
+# pipeline GIR. Todos comparten el mismo resource_group para que
+# GitLab los ejecute en cola (uno a la vez) y nunca se pisen al
+# escribir ejecuciones-pendientes.json.
+# ─────────────────────────────────────────
+
+comenzar-ejecucion:
+  stage: ejecutar-grupos
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $TARGET_BRANCH'
+      when: manual
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $TARGET_BRANCH'
+      when: manual
+  script:
+    - python3 --version
+    - python3 scripts/gir_generar_ejecucion_grupos.py
+  artifacts:
+    paths:
+      - ejecutar-grupos-child.yml
+    expire_in: 1 hour
+
+trigger-ejecucion-grupos:
+  stage: ejecutar-grupos
+  needs:
+    - job: comenzar-ejecucion
+      artifacts: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $TARGET_BRANCH'
+      when: on_success
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $TARGET_BRANCH'
+      when: on_success
+  trigger:
+    include:
+      - artifact: ejecutar-grupos-child.yml
+        job: comenzar-ejecucion
+    strategy: depend
