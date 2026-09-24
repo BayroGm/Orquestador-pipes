@@ -1,592 +1,210 @@
-# Orquestador de Pipelines GitLab CI/CD
+# GIR Orchestrator — Etapa 1: PREPARE
 
-Solución de orquestación masiva de despliegues sobre GitLab CI/CD mediante **Parent Pipelines** y **Dynamic Child Pipelines**. Permite ejecutar despliegues coordinados de cientos de aplicaciones agrupadas por ambiente, con trazabilidad, visibilidad y gobierno centralizado.
-
----
-
-## Tabla de Contenidos
-
-1. [Problema que resuelve](#problema-que-resuelve)
-2. [Arquitectura General](#arquitectura-general)
-3. [Flujo del Pipeline](#flujo-del-pipeline)
-4. [Archivos del Repositorio](#archivos-del-repositorio)
-5. [Variables Requeridas](#variables-requeridas)
-6. [Archivo de Configuración orchestrator-input.json](#archivo-de-configuración-orchestrator-inputjson)
-7. [Archivo de Configuración CONFIG_CICD](#archivo-de-configuración-config_cicd)
-8. [Modos de Selección de Proyectos](#modos-de-selección-de-proyectos)
-9. [Stages y Jobs del Pipeline Principal](#stages-y-jobs-del-pipeline-principal)
-10. [Child Pipeline Dinámico](#child-pipeline-dinámico)
-11. [Variables Inyectadas a Proyectos Destino](#variables-inyectadas-a-proyectos-destino)
-12. [Comportamiento en Rama dev](#comportamiento-en-rama-dev)
-13. [Scripts Auxiliares](#scripts-auxiliares)
-14. [Validaciones Automáticas](#validaciones-automáticas)
-15. [Diagrama de Flujo](#diagrama-de-flujo)
-
----
-
-## Problema que resuelve
-
-En entornos con cientos de aplicaciones distribuidas en múltiples grupos y subgrupos de GitLab:
-
-- Cada proyecto tiene su propio pipeline independiente.
-- No existe visibilidad unificada por ambiente.
-- Es difícil saber qué aplicaciones forman parte de un environment.
-- Los despliegues masivos generan cientos de pipelines sin coordinación.
-- No existe agrupamiento visual por ambiente ni gobierno centralizado.
-- Coordinar liberaciones simultáneas es complejo y propenso a errores.
-
-Esta solución permite que un usuario seleccione un **ambiente completo** (Desarrollo, QA, Certificación, Producción, etc.) y ejecute todos los despliegues de forma coordinada desde un único pipeline orquestador.
-
----
-
-## Arquitectura General
+Implementación de la primera etapa del pipeline masivo de **Golden Image
+Refresh (GIR)**. Por ahora **solo** cubre:
 
 ```
-Pipeline Principal (orquestador-d)
-│
-├── Stage: build
-│   ├── sync-config          → Sincroniza configuración
-│   ├── build                → Construye datos de ejecución
-│   └── generate-run-job     → Genera run-child.yml dinámicamente
-│
-└── Stage: run
-    └── trigger-run-environment  → Lanza el Child Pipeline
-                                    │
-                                    ├── run-{rama}-environment  (automático)
-                                    ├── rerun-pendings          (manual)
-                                    ├── report-creates          (manual)
-                                    └── reports-status          (manual)
+gir.json (datos_orquestador)
+        │
+        ▼
+  validar + enriquecer (API GitLab)
+        │
+        ▼
+  generar GIR_ID + agrupar en chunks
+        │
+        ▼
+  persistir campaña en datos_orquestador
+        │
+        ▼
+  disparar pipeline GIR auxiliar (commit en golden-image-refresh-aux)
 ```
 
-El **Child Pipeline** generado dinámicamente contiene a su vez **Trigger Jobs** que lanzan los pipelines reales de cada repositorio de aplicación.
+No incluye todavía: creación del MR (eso lo hace el pipeline auxiliar
+al recibir el pointer), job manual de aprobación, disparo de los
+pipelines GIR por proyecto, ni reintentos. Esas son las siguientes
+iteraciones.
 
----
-
-## Flujo del Pipeline
-
-### 1. Stage `build` — Preparación
-
-| Job | Descripción |
-|-----|-------------|
-| `sync-config` | Sincroniza la configuración centralizada desde el grupo GitLab. |
-| `build` | Construye el archivo `datos_ejecucion.json` con el estado actual de los proyectos. |
-| `generate-run-job` | Ejecuta `scripts/generate_run_child.py` y genera el archivo `run-child.yml` como artefacto. |
-
-### 2. Stage `run` — Orquestación
-
-| Job | Descripción |
-|-----|-------------|
-| `trigger-run-environment` | Consume el artefacto `run-child.yml` y lanza el Child Pipeline con `strategy: depend`. |
-
-### 3. Child Pipeline (`run-child.yml`)
-
-Generado dinámicamente por `generate_run_child.py`. Contiene:
-
-| Job | Cuándo | Descripción |
-|-----|--------|-------------|
-| `run-{rama}-environment` | `on_success` | Ejecuta `ejecucion_ambientes_prev.py`: lanza pipelines en todos los proyectos del ambiente. |
-| `rerun-pendings` | `manual` | Reintenta pipelines que quedaron pendientes. |
-| `report-creates` | `manual` | Genera reporte de pipelines creados. |
-| `reports-status` | `manual` | Genera reporte de estado actual de todos los pipelines. |
-
----
-
-## Archivos del Repositorio
+## Estructura
 
 ```
-orquestador-d/
-├── .gitlab-ci.yml                    # Pipeline principal
-├── .gitlab-ci-2.yml                  # Pipeline alternativo (modo grupo, vía generate_orchestrator_from_group.py)
-├── .gitlab-ci-3.yml                  # Pipeline alternativo adicional
-├── orchestrator-input.json           # Configuración de entrada del orquestador
-├── generate_child_pipeline.sh        # Genera child.yml por environment y cluster
-├── generate_environment_pipeline.sh  # Genera pipeline para un environment específico
-├── generate_orchestrator_from_group.py # Genera child pipeline leyendo CONFIG_CICD de cada proyecto
+.
+├── .gitlab-ci.yml                 # stage "prepare": unit tests + job manual
+├── requirements.txt
 ├── scripts/
-│   ├── generate_run_child.py         # Genera run-child.yml (usado por .gitlab-ci.yml)
-│   ├── ejecucion_ambientes_prev.py   # Lanza pipelines en proyectos del ambiente
-│   ├── reejecutar_pipelines_pendientes.py # Reintenta pipelines pendientes
-│   ├── reporte_ejecucion_ambientes_prev.py # Reporte de ejecuciones
-│   ├── generar_reporte_status.py     # Reporte de estado de pipelines
-│   ├── build_datos_ejecucion.py      # Construye datos de ejecución
-│   └── find_leaf_projects.py         # Descubre proyectos hoja en el grupo
-└── README.md
+│   ├── prepare_campaign.py        # entrypoint (main) del job de CI
+│   └── lib/
+│       ├── gitlab_client.py       # wrapper delgado sobre la API REST v4
+│       ├── campaign.py            # lógica de negocio (validar/agrupar/generar ID)
+│       └── config.py              # lectura y validación de variables de entorno
+└── tests/
+    ├── test_campaign.py           # pruebas de la lógica de negocio
+    └── test_prepare_campaign.py   # pruebas de integración con cliente falso
 ```
 
----
-
-## Variables Requeridas
-
-Deben configurarse como **variables de CI/CD en GitLab** (Settings → CI/CD → Variables):
-
-| Variable | Tipo | Descripción |
-|----------|------|-------------|
-| `ACCESS_TOKEN` | Variable | Personal Access Token con permisos `api` y `read_repository`. |
-| `CONFIG_CICD` | **File** | JSON con la configuración de ambientes, ramas, clusters y aplicaciones. |
-| `GROUP_ID_SEARCH` | Variable | ID del grupo GitLab padre donde se buscan subgrupos `AP*`. Default: `480`. |
-| `DATA_PROJECT_ID` | Variable | ID del proyecto donde se almacenan los datos de ejecución. Default: `7126`. |
-| `DATA_PROJECT_BRANCH` | Variable | Rama del proyecto de datos. Default: `main`. |
-| `CI_API_V4_URL` | Automática | URL base de la API GitLab (provista automáticamente por GitLab CI). |
-
-### Variables opcionales
-
-| Variable | Default | Descripción |
-|----------|---------|-------------|
-| `ORCH_DRY_RUN` | `true` | Si es `true`, simula la ejecución sin lanzar pipelines reales. |
-| `ORCH_PROJECT_LIMIT` | `10` | Límite de proyectos a procesar. |
-| `ORCH_PROJECT_OFFSET` | `0` | Offset para paginación de proyectos. |
-| `ORCH_ENVIRONMENTS` | `` | Filtro de ambientes (CSV). |
-| `ORCH_CLUSTERS` | `` | Filtro de clusters (CSV). |
-| `ORCH_PROJECT_INCLUDE` | `` | Proyectos a incluir (CSV). |
-| `ORCH_PROJECT_EXCLUDE` | `` | Proyectos a excluir (CSV). |
-| `WAIT_PIPELINE` | `true` | Espera el resultado del pipeline destino. |
-| `AUTO_PLAY_LAST_MANUAL_JOB` | `false` | Ejecuta automáticamente el último job manual del pipeline destino. |
-| `POLL_SECONDS` | `10` | Segundos entre cada consulta de estado. |
-| `POLL_RETRIES` | `90` | Número máximo de reintentos de polling. |
-| `MANUAL_JOB_REGEX` | `` | Regex para seleccionar el job manual a ejecutar automáticamente. |
-
----
-
-## Archivo de Configuración `orchestrator-input.json`
-
-Ubicado en la raíz del repositorio. Define qué proyectos orquestar y con qué parámetros.
-
-```json
-{
-  "idGroup": 480,
-  "mode": "include",
-  "dryRun": false,
-  "projects": [
-    "cre05-b316-consulta-saldos-movimientos-apolo-rest",
-    "cre17-dispa-disposicion-lineas-credito-rest",
-    "tar98-mw328-operaciones-tdc-rest",
-    "pds30-bgix-operaciones-ide-rest"
-  ],
-  "exclude": [
-    "legacy-app-old"
-  ],
-  "strategy": "depend",
-  "extra_variables": {
-    "DEPLOY_FT": "false",
-    "NOTES": "Despliegue quincenal"
-  }
-}
-```
-
-| Campo | Tipo | Descripción |
-|-------|------|-------------|
-| `idGroup` | número | ID del grupo GitLab padre. **Obligatorio.** |
-| `mode` | string | Modo de selección: `include`, `exclude` o `all`. |
-| `dryRun` | boolean | Si `true`, no lanza pipelines reales. |
-| `projects` | array | Lista de proyectos a incluir (usado con `mode: include`). |
-| `exclude` | array | Lista de proyectos a excluir siempre. |
-| `strategy` | string | Estrategia del trigger. Solo se acepta `depend`. |
-| `extra_variables` | objeto | Variables adicionales inyectadas a cada pipeline destino. |
-
----
-
-## Archivo de Configuración `CONFIG_CICD`
-
-Variable de tipo **File** en GitLab CI. Contiene la definición de ambientes, ramas, clusters y aplicaciones.
-
-```json
-{
-  "cd": [
-    {
-      "environment": "desarrollo",
-      "branch": "dev",
-      "clusters": [
-        { "name": "cluster-qro" }
-      ],
-      "apps": [
-        "app1",
-        "app2"
-      ]
-    },
-    {
-      "environment": "qa",
-      "branch": "qa",
-      "clusters": [
-        { "name": "cluster-qro" }
-      ],
-      "apps": [
-        "app1",
-        "app2",
-        "app3"
-      ]
-    },
-    {
-      "environment": "produccion",
-      "branch": "main",
-      "clusters": [
-        { "name": "cluster-cdmx" }
-      ],
-      "apps": [
-        "app1"
-      ]
-    }
-  ]
-}
-```
-
-| Campo | Descripción |
-|-------|-------------|
-| `environment` | Nombre del ambiente (desarrollo, qa, produccion, etc.). |
-| `branch` | Rama del repositorio de cada aplicación que se desplegará en este ambiente. |
-| `clusters` | Lista de clusters destino. Cada cluster genera un stage independiente en el child pipeline. |
-| `apps` | Lista de proyectos (por `path`) que pertenecen a este ambiente. Si está vacío, se toman todos los proyectos del grupo. |
-
----
-
-## Modos de Selección de Proyectos
-
-El campo `mode` en `orchestrator-input.json` controla qué proyectos se incluyen:
-
-| Modo | Comportamiento |
-|------|----------------|
-| `include` | Solo se procesan los proyectos listados en `projects`. |
-| `exclude` | Se procesan todos los proyectos **excepto** los listados en `exclude`. |
-| `all` | Se procesan todos los proyectos encontrados en los subgrupos `AP*`. |
-
-Además, si el ambiente tiene `apps` definidas en `CONFIG_CICD`, solo se procesan los proyectos que aparezcan en esa lista **y** cumplan el filtro de `mode`.
-
----
-
-## Stages y Jobs del Pipeline Principal
-
-### `.gitlab-ci.yml` (pipeline principal)
-
-```
-stages:
-  - build
-  - run
-```
-
-**Reglas generales:** Los jobs no se ejecutan en eventos de Merge Request (`CI_PIPELINE_SOURCE == "merge_request_event"`).
-
-| Job | Stage | Condición | Descripción |
-|-----|-------|-----------|-------------|
-| `sync-config` | build | Siempre | Sincroniza configuración. |
-| `build` | build | Siempre (necesita `sync-config`) | Construye datos de ejecución. |
-| `generate-run-job` | build | Solo en ramas distintas a `main` (necesita `build`) | Genera `run-child.yml`. |
-| `trigger-run-environment` | run | `dev`: automático / otras ramas: manual | Lanza el child pipeline. |
-
----
-
-## Child Pipeline Dinámico
-
-El script `scripts/generate_run_child.py` genera `run-child.yml` con la siguiente lógica:
-
-### Modo completo (ramas distintas a `dev`, o `dev` sin MR activo)
-
-```
-stages:
-  - run
-  - reports
-
-run-{rama}-environment   → on_success
-rerun-pendings           → manual (necesita run-{rama}-environment)
-report-creates           → manual (necesita run-{rama}-environment)
-reports-status           → manual (necesita run-{rama}-environment)
-```
-
-### Modo reducido (rama `dev` con MR activo)
-
-Cuando existe un Merge Request abierto con `dev` como rama origen, el child pipeline se reduce para evitar despliegues no deseados:
-
-```
-stages:
-  - reports
-  - run
-
-reports-status   → on_success (automático)
-rerun-pendings   → manual (necesita reports-status)
-```
-
----
-
-## Variables Inyectadas a Proyectos Destino
-
-Cada pipeline de aplicación destino recibe las siguientes variables al ser disparado:
-
-| Variable | Descripción |
-|----------|-------------|
-| `ORCH_ENV` | Nombre del ambiente. |
-| `ORCH_CLUSTER` | Nombre del cluster. |
-| `ORCH_BRANCH` | Rama desplegada. |
-| `ORCH_GROUP_ID` | ID del grupo padre. |
-| `ORCH_GROUP_NAME` | Nombre completo del grupo padre. |
-| `ORCH_AP_GROUP` | Path del subgrupo AP al que pertenece el proyecto. |
-| `ORCH_PROJECT_ID` | ID del proyecto destino. |
-| `ORCH_PROJECT_NAME` | Nombre (path) del proyecto destino. |
-| `ORCH_PROJECT_PATH` | Path completo del proyecto destino. |
-| `ORCH_PARENT_PIPELINE_ID` | ID del pipeline orquestador padre. |
-| `ORCH_PARENT_PIPELINE_URL` | URL del pipeline orquestador padre. |
-| `ORCH_DRY_RUN` | Indica si es una ejecución de prueba. |
-
-Además se inyectan las variables definidas en `extra_variables` del `orchestrator-input.json`.
-
----
-
-## Comportamiento en Rama `dev`
-
-La rama `dev` tiene un comportamiento especial:
-
-1. El job `trigger-run-environment` se ejecuta **automáticamente** (`when: always`).
-2. El script `generate_run_child.py` consulta la API de GitLab para detectar si existe un **MR abierto** con `dev` como rama origen.
-   - **Sin MR activo:** genera el child pipeline completo (4 jobs).
-   - **Con MR activo:** genera el child pipeline reducido (solo `reports-status` automático y `rerun-pendings` manual), evitando despliegues durante revisiones de código.
-
----
-
-## Scripts Auxiliares
-
-### `generate_child_pipeline.sh`
-
-Genera `child.yml` dinámicamente consultando la API de GitLab. Proceso:
-
-1. Valida variables de entorno (`CONFIG_CICD`, `ACCESS_TOKEN`, `CI_API_V4_URL`).
-2. Lee `orchestrator-input.json` para obtener `idGroup`, `mode`, `dryRun` y listas de proyectos.
-3. Consulta la API para obtener todos los subgrupos cuyo nombre o path comience con `AP`.
-4. Consulta todos los proyectos dentro de esos subgrupos (paginado, 100 por página).
-5. Filtra proyectos según `mode`, lista `include`, lista `exclude` y apps del ambiente.
-6. Valida que la rama del ambiente exista en cada proyecto seleccionado.
-7. Genera `child.yml` con:
-   - Un stage `control` con un job `gate_{ambiente}` (manual) por cada ambiente.
-   - Un stage `{ambiente}_{cluster}` con un trigger job por cada proyecto válido.
-8. Genera archivos de resumen: `projects_selected.json`, `projects_valid.json`, `projects_missing_branch.json`, `precheck-summary.txt`.
-
-### `generate_environment_pipeline.sh`
-
-Genera `environment-{ambiente}.yml` para un ambiente específico. Uso:
+## Cómo correr las pruebas localmente
 
 ```bash
-./generate_environment_pipeline.sh desarrollo
+pip install -r requirements.txt
+python -m pytest tests/ -v
 ```
 
-Sigue el mismo proceso que `generate_child_pipeline.sh` pero para un solo ambiente. Genera:
-- Un job `gate_{ambiente}` (manual, `allow_failure: false`) en stage `gate`.
-- Un trigger job por proyecto válido en stage `trigger`, todos dependientes del gate.
+32 pruebas, 0 dependencias de red (se usa un `FakeGitLabClient` en memoria).
 
-### `generate_orchestrator_from_group.py`
+## Variables de entorno que necesita el job real (`prepare:campaign`)
 
-Script Python alternativo (usado por `.gitlab-ci-2.yml`). Lee la variable `CONFIG_CICD` de cada proyecto del grupo vía API y genera un child pipeline con un trigger job por cada combinación `ambiente/cluster/proyecto`. Soporta:
+| Variable | Obligatoria | Default | Descripción |
+|---|---|---|---|
+| `GITLAB_TOKEN` | Sí | — | Token con scope `api`. Debe tener acceso de escritura a `datos_orquestador` y a este repo. **Configúrala como variable protegida y enmascarada** en Settings > CI/CD > Variables (a nivel grupo, para reutilizarla en ambos repos). |
+| `DATOS_ORQUESTADOR_PROJECT` | Sí | — | Path del proyecto, ej. `grupo/datos_orquestador`. Puede ser el `project_id` numérico también. |
+| `DATOS_ORQUESTADOR_BRANCH` | No | `main` | Rama donde vive `gir.json` y donde se persisten las campañas. |
+| `GIR_JSON_PATH` | No | `Golden-Image-Refresh/gir.json` | Ruta del archivo que editan los developers. |
+| `GIR_DATA_DIR` | No | `Golden-Image-Refresh` | Carpeta raíz donde se crean las subcarpetas `GIR-<id>/`. |
+| `AUX_BRANCH` | No | `golden-image-refresh-aux` | Rama de este repo que se usa como disparador del pipeline auxiliar. **Debe existir de antemano.** |
+| `AUX_POINTER_PATH` | No | `.gir/campaign-pointer.json` | Archivo que el pipeline auxiliar leerá para saber qué campaña procesar. |
+| `CHUNK_SIZE` | No | `20` | Tamaño de cada grupo. |
 
-- Filtros por ambiente, cluster, proyecto (include/exclude).
-- Paginación automática.
-- Modo `ORCH_DRY_RUN` para simulación.
-- Polling del pipeline destino con reintentos configurables.
-- Ejecución automática del último job manual del pipeline destino (`AUTO_PLAY_LAST_MANUAL_JOB`).
+Variables predefinidas de GitLab usadas automáticamente: `CI_SERVER_URL`,
+`CI_PROJECT_ID`, `CI_PIPELINE_ID`, `CI_PIPELINE_URL`.
 
----
+## Requisitos previos en GitLab (antes de correr el job real)
 
-## Validaciones Automáticas
+1. Crear la rama `golden-image-refresh-aux` en este repositorio (aunque
+   sea vacía / igual a `main`). El job falla con un error claro si no
+   existe.
+2. Confirmar que `GITLAB_TOKEN` tenga acceso de escritura (mínimo
+   Developer) tanto a este repo como a `datos_orquestador`.
+3. Confirmar que `Golden-Image-Refresh/gir.json` ya exista en
+   `datos_orquestador` (aunque sea con un solo `project_id` de prueba).
+4. Ajustar `DATOS_ORQUESTADOR_PROJECT` en `.gitlab-ci.yml` con el path
+   real del repositorio (está marcado con `# <-- AJUSTAR`).
 
-El orquestador realiza las siguientes validaciones antes de generar el child pipeline:
+## Qué hace exactamente `prepare_campaign.py`
 
-| Validación | Descripción |
-|------------|-------------|
-| `ACCESS_TOKEN` presente | Falla si no está definido. |
-| `CONFIG_CICD` presente y válido | Debe ser variable tipo File con JSON válido. |
-| `idGroup` presente | Obligatorio en `orchestrator-input.json`. |
-| Grupo padre existe en GitLab | Consulta la API y falla si no se encuentra. |
-| Subgrupos `AP*` existen | Debe haber al menos un subgrupo cuyo nombre o path comience con `AP`. |
-| Proyectos en subgrupos `AP*` | Debe haber al menos un proyecto en los subgrupos encontrados. |
-| Rama existe en cada proyecto | Valida vía API que la rama del ambiente exista antes de generar el trigger. |
-| `mode` válido | Solo acepta `include`, `exclude` o `all`. |
-| `strategy` válida | Solo acepta `depend`. |
+1. **Lee** `gir.json` desde `datos_orquestador` (vía API, `GET
+   /projects/:id/repository/files/:path/raw`).
+2. **Valida sin red**: debe ser un arreglo no vacío de enteros
+   positivos, sin duplicados. Si hay errores, se reportan **todos**
+   juntos (no solo el primero) y el job falla.
+3. **Enriquece cada `project_id`** contra `GET /projects/:id` para
+   obtener nombre, path, URL y `default_branch` reales. Si algún
+   proyecto no existe, no hay acceso, o no tiene `default_branch`
+   (repo vacío), se reporta y el job falla — **no se crea nada a
+   medias**.
+4. **Genera `GIR_ID`**: `GIR-YYYYMMDD-HHMMSS-P<CI_PIPELINE_ID>`.
+5. **Agrupa** los proyectos en chunks de `CHUNK_SIZE`, inicializando
+   por cada proyecto los campos `status`, `gir_branch`,
+   `gir_pipeline`, `merge_request`, `main_pipeline`, `retry_count`,
+   `error` — todos en su estado inicial (`pending` / `null`), listos
+   para que las siguientes etapas los actualicen.
+6. **Persiste en un solo commit** (todo o nada) dos archivos en
+   `datos_orquestador`:
+   - `Golden-Image-Refresh/<GIR_ID>/gir.json` (copia congelada de los
+     IDs usados — ya no se debe editar después de esto).
+   - `Golden-Image-Refresh/<GIR_ID>/ejecuciones-pendientes.json` (los
+     grupos con toda su metadata operativa).
+7. **Dispara el pipeline auxiliar**: crea o actualiza
+   `.gir/campaign-pointer.json` en la rama `golden-image-refresh-aux`
+   de este mismo repo. Ese push es lo que GitLab detecta para
+   arrancar automáticamente el pipeline de esa rama.
 
----
-
-## Flujo Productivo (rama `main`)
-
-El flujo productivo **únicamente se activa cuando el pipeline del orquestador se ejecuta desde la rama `main`**. En cualquier otra rama, los jobs de producción no se generan ni aparecen en el pipeline.
-
-#### Arquitectura del flujo productivo
-
-```
-Pipeline principal (rama main)
-│
-├── Stage: build
-│   ├── sync-config
-│   ├── build
-│   └── generate-run-job  → genera production-child.yml + run-child.yml
-│
-└── Stage: run
-    └── trigger-production (manual)  → lanza production-child.yml
-                │
-                ├── Stage: salas
-                │   ├── trigger-sala-a (manual)
-                │   └── trigger-sala-b (manual)
-                │
-                └── Stage: reports
-                    └── reports-status-prod (manual)
-```
-
-#### Clasificación automática de Salas
-
-El script `scripts/ejecucion_produccion.py` detecta dinámicamente los jobs productivos consultando la API de GitLab. No hay hardcoding de nombres de jobs.
-
-| Sala | Regla de detección | Ejemplos válidos | Ejemplos inválidos |
-|------|-------------------|-----------------|--------------------|
-| **Sala A** | Jobs `deploy-prd*` que **NO** terminan en `b` | `deploy-prd4`, `deploy-prd10`, `deploy-prd5` | `deploy-prd4b`, `deploy-prd5b` |
-| **Sala B** | Jobs `deploy-prd*` que **terminan en** `b` | `deploy-prd4b`, `deploy-prd10b`, `deploy-prd5b` | `deploy-prd4`, `deploy-prd5` |
-
-#### Fuente de verdad: `datos_ejecucion.json`
-
-El flujo productivo lee la sección `main` del archivo `datos_ejecucion.json` para obtener los proyectos de cada sala:
+## Ejemplo de `ejecuciones-pendientes.json` generado
 
 ```json
 {
-  "main": {
-    "sala_a": [
-      { "id": "1234", "name": "app1", "path": "app1" },
-      { "id": "1235", "name": "app2", "path": "app2" }
-    ],
-    "sala_b": [
-      { "id": "1236", "name": "app3", "path": "app3" }
-    ]
-  }
-}
-```
-
-#### Registro de ejecuciones productivas
-
-Cada ejecución productiva se registra en `datos_ejecucion.json` bajo la clave `prod_executions`:
-
-```json
-{
-  "prod_executions": [
+  "schema_version": 1,
+  "gir_id": "GIR-20260923-170530-P528251",
+  "status": "prepared",
+  "created_at": "2026-09-23T17:05:30+00:00",
+  "chunk_size": 20,
+  "total_projects": 3,
+  "total_groups": 1,
+  "root_pipeline": {
+    "pipeline_id": 528251,
+    "pipeline_url": "https://gitlab.example.com/grupo/gir-orchestrator/-/pipelines/528251"
+  },
+  "campaign_merge_request": {
+    "project_id": null,
+    "iid": null,
+    "reference": null,
+    "url": null,
+    "source_branch": "golden-image-refresh-aux",
+    "target_branch": "golden-image-refresh",
+    "head_sha": null,
+    "merge_commit_sha": null,
+    "state": null
+  },
+  "groups": [
     {
-      "executionId": "ORCH-12345-20240901120000",
-      "environment": "produccion",
-      "room": "A",
-      "project": "app1",
-      "pipelineId": "67890",
-      "deployJob": "deploy-prd4",
-      "status": "RUNNING",
-      "startedAt": "2024-09-01T12:00:00Z",
-      "finishedAt": ""
+      "group_id": "G01",
+      "status": "pending",
+      "projects": [
+        {
+          "project_id": 101,
+          "project_name": "app1",
+          "project_path": "grupo/app1",
+          "project_url": "https://gitlab.example.com/grupo/app1",
+          "default_branch": "main",
+          "status": "pending",
+          "gir_branch": {"name": "golden-image-refresh", "existed_before": null, "created_by_campaign": null},
+          "gir_pipeline": {"pipeline_id": null, "pipeline_url": null, "status": null, "attempt": 0},
+          "merge_request": {"iid": null, "reference": null, "url": null, "state": null, "merge_commit_sha": null},
+          "main_pipeline": {"pipeline_id": null, "pipeline_url": null, "status": null},
+          "retry_count": 0,
+          "error": null,
+          "updated_at": null
+        }
+      ]
     }
   ]
 }
 ```
 
-| Campo | Descripción |
-|-------|-------------|
-| `executionId` | ID único de ejecución. Formato: `ORCH-{CI_PIPELINE_ID}-{YYYYMMDDHHMMSS}`. |
-| `environment` | Nombre del ambiente (`produccion`). |
-| `room` | Sala ejecutada (`A` o `B`). |
-| `project` | Nombre del proyecto. |
-| `pipelineId` | ID del pipeline del proyecto destino. |
-| `deployJob` | Nombre del job detectado dinámicamente. |
-| `status` | Estado de la ejecución (`PENDING`, `RUNNING`, `SUCCESS`, `FAILED`, `NO_JOB_FOUND`). |
-| `startedAt` | Timestamp ISO 8601 de inicio. |
-| `finishedAt` | Timestamp ISO 8601 de fin (vacío si aún está en ejecución). |
+## Ejemplo de `campaign-pointer.json` (lo que dispara el pipeline auxiliar)
 
-#### Flujo interno de `ejecucion_produccion.py`
-
-1. Clona el repositorio de datos (`DATA_PROJECT_ID`).
-2. Lee `datos_ejecucion.json` → sección `main.sala_a` o `main.sala_b` según la variable `SALA`.
-3. Para cada proyecto:
-   - Consulta el último pipeline en rama `main` via API.
-   - Obtiene todos los jobs del pipeline.
-   - Filtra jobs cuyo nombre comience con `deploy-prd`.
-   - Clasifica por sala (sufijo `b` = Sala B, sin sufijo = Sala A).
-   - Ejecuta (`play`) cada job detectado via API.
-   - Registra el resultado en `prod_executions` del `datos_ejecucion.json`.
-4. Actualiza `ejecuciones_pendientes.json` con los proyectos/jobs fallidos.
-5. Hace commit y push al repositorio de datos.
-
-#### Variables adicionales para producción
-
-| Variable | Valor | Descripción |
-|----------|-------|-------------|
-| `SALA` | `A` o `B` | Sala a ejecutar. Inyectada automáticamente por el child pipeline. |
-| `ENVIRONMENT` | `produccion` | Nombre del ambiente. |
-| `CI_PIPELINE_ID` | Automática | ID del pipeline orquestador (parte del `executionId`). |
-
-#### Reglas de activación
-
-| Rama | `trigger-production` | `trigger-run-environment` |
-|------|---------------------|---------------------------|
-| `main` | Manual (disponible) | No se genera |
-| `dev` | No se genera | Automático (o reducido si hay MR) |
-| Otras | No se genera | Manual |
-
----
-
-## Diagrama de Flujo
-
-```mermaid
-flowchart TD
-    A([Push / Trigger Manual]) --> B[sync-config]
-    B --> C[build]
-    C --> D[generate-run-job]
-    D --> E{Rama?}
-
-    E -- dev --> F{MR activo?}
-    F -- No --> G[run-child.yml completo]
-    F -- Sí --> H[run-child.yml reducido]
-    G --> I[trigger-run-environment]
-    H --> I
-    I --> J[Child Pipeline DEV/QA/PRE]
-    J --> K[run-rama-environment]
-    K --> L[rerun-pendings]
-    K --> M[report-creates]
-    K --> N[reports-status]
-
-    E -- main --> O[production-child.yml]
-    O --> P[trigger-production manual]
-    P --> Q[Child Pipeline PRODUCCION]
-    Q --> R[trigger-sala-a manual]
-    Q --> S[trigger-sala-b manual]
-    R --> T[ejecucion_produccion.py SALA=A]
-    S --> U[ejecucion_produccion.py SALA=B]
-    T --> V[Detecta deploy-prdX via API]
-    U --> W[Detecta deploy-prdXb via API]
-    V --> X[Play job en proyecto destino]
-    W --> X
-    Q --> Y[reports-status-prod manual]
-
-    E -- otras --> Z[trigger-run-environment manual]
+```json
+{
+  "gir_id": "GIR-20260923-170530-P528251",
+  "created_at": "2026-09-23T17:05:31+00:00",
+  "datos_orquestador_project": "grupo/datos_orquestador",
+  "datos_orquestador_branch": "main",
+  "data_path": "Golden-Image-Refresh/GIR-20260923-170530-P528251",
+  "datos_orquestador_commit_sha": "a1b2c3d4...",
+  "root_pipeline": {
+    "pipeline_id": 528251,
+    "pipeline_url": "https://gitlab.example.com/grupo/gir-orchestrator/-/pipelines/528251"
+  },
+  "total_projects": 3,
+  "total_groups": 1,
+  "chunk_size": 20
+}
 ```
 
-```mermaid
-sequenceDiagram
-    participant CI as GitLab CI
-    participant API as GitLab API
-    participant Child as Child Pipeline
-    participant App as Pipeline Aplicación
+## Manejo de errores implementado
 
-    CI->>CI: sync-config
-    CI->>CI: build
-    CI->>CI: generate-run-job
-    Note over CI: Genera run-child.yml<br/>Si rama=main: tambien production-child.yml
+- `gir.json` no existe / no es JSON / no es arreglo / vacío / IDs
+  inválidos o duplicados → el job falla **antes** de tocar la API de
+  proyectos, con el listado completo de errores.
+- `project_id` inexistente, sin acceso, o sin `default_branch` → se
+  acumulan **todos** los proyectos con problema y se reporta junto,
+  para que el developer corrija `gir.json` de una sola vez.
+- Colisión de `GIR_ID` (la carpeta ya existiría en
+  `datos_orquestador`) → falla explícitamente, nunca sobrescribe una
+  campaña existente.
+- Si la campaña se persistió correctamente en `datos_orquestador` pero
+  falla el commit del pointer (por ejemplo, la rama
+  `golden-image-refresh-aux` no existe) → el mensaje de error indica
+  que la campaña ya quedó guardada y da instrucciones para re-disparar
+  manualmente, evitando duplicar la carpeta de la campaña.
 
-    alt Rama dev/QA/PRE
-        CI->>API: ¿Existe MR abierto en dev?
-        API-->>CI: Si / No
-        CI->>Child: trigger-run-environment (strategy: depend)
-        Child->>API: Consulta proyectos del grupo AP*
-        API-->>Child: Lista de proyectos
-        Child->>API: Valida rama en cada proyecto
-        API-->>Child: OK / Sin rama
-        Child->>App: Trigger pipeline por proyecto
-        App-->>Child: Estado final
-        Child-->>CI: Estado consolidado
-    else Rama main (PRODUCCION)
-        CI->>Child: trigger-production (manual, strategy: depend)
-        Child->>API: Lee datos_ejecucion.json -> main.sala_a / sala_b
-        API-->>Child: Lista de proyectos por sala
-        Child->>API: Obtiene ultimo pipeline en rama main de cada proyecto
-        API-->>Child: pipeline_id
-        Child->>API: Obtiene jobs del pipeline
-        API-->>Child: Lista de jobs
-        Child->>Child: Filtra deploy-prd* y clasifica Sala A/B
-        Child->>API: POST /jobs/{id}/play
-        API-->>Child: Job ejecutado
-        Child->>Child: Registra en prod_executions + pendientes
-        Child-->>CI: Estado consolidado
-    end
-```
+## Siguiente iteración (no incluida aún)
+
+Pipeline **GIR auxiliar**, con el `if` que distingue:
+
+- **Modo `PREPARE_MR`** (disparado por el commit del pointer): lee
+  `campaign-pointer.json`, busca si ya existe un MR abierto para ese
+  `GIR_ID`; si no existe lo crea (`golden-image-refresh-aux` →
+  `golden-image-refresh`) y publica el comentario con los grupos.
+- **Modo `EXECUTE_CAMPAIGN`** (disparado por el merge de ese MR): lee
+  `ejecuciones-pendientes.json`, reconcilia el estado real de cada
+  proyecto (rama / pipeline / MR existentes) y dispara únicamente lo
+  que falte, grupo por grupo.
