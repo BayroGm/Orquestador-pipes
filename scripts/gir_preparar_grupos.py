@@ -7,19 +7,17 @@ Corre UNICAMENTE como pipeline de Merge Request (CI_PIPELINE_SOURCE ==
 
     source_branch : golden-image-refresh        (ahi vive gir.json,
                                                    ahi edita el developer)
-    target_branch : golden-image-refresh-aux     (rama 100% automatica,
-                                                   nadie la edita a mano;
-                                                   solo recibe el push
-                                                   del merge aprobado)
+    target_branch : golden-image-refresh-aux     (rama automatica,
+                                                   NO se usa como gate;
+                                                   el merge solo cierra
+                                                   formalmente el MR)
 
-Se dispara con cada push a la rama origen (golden-image-refresh), o
-manualmente desde la pestaña "Pipelines" del propio MR en GitLab.
-
-La aprobacion REAL de la campania no es un boton de CI: es el MERGE
-del MR (con revisores/aprobadores nativos de GitLab, si el proyecto
-los tiene configurados). Este job NUNCA dispara nada en los proyectos
-de aplicacion; solo prepara/actualiza los grupos y comenta en el MR
-para que se pueda revisar antes de aprobar.
+TODO el proceso GIR (preparar, ejecutar, disparar grupos) vive DENTRO
+de este pipeline de Merge Request, mientras el MR sigue ABIERTO. El
+merge del MR NO dispara nada por si mismo -- es solo el cierre formal
+de la campaña. La forma de avanzar es correr los jobs manuales de este
+MISMO pipeline (o de re-ejecuciones posteriores del mismo pipeline de
+MR, ej. tras un nuevo push al MR).
 
 Que hace, en orden:
   1. Toma el MR desde las variables predefinidas de GitLab
@@ -74,7 +72,9 @@ CI_PROJECT_ID = os.getenv("CI_PROJECT_ID", "").strip()
 
 # Direccion oficial del MR de campania:
 #   source = golden-image-refresh      (el developer edita gir.json aqui)
-#   target = golden-image-refresh-aux  (rama automatica, solo recibe merges)
+#   target = golden-image-refresh-aux  (rama automatica; el merge solo
+#                                        cierra formalmente la campania,
+#                                        NO dispara nada por si mismo)
 CAMPAIGN_SOURCE_BRANCH = os.getenv("CAMPAIGN_SOURCE_BRANCH", "golden-image-refresh").strip()
 CAMPAIGN_TARGET_BRANCH = os.getenv("CAMPAIGN_TARGET_BRANCH", "golden-image-refresh-aux").strip()
 GIR_JSON_PATH = os.getenv("GIR_JSON_PATH", "Golden-Image-Refresh/gir.json").strip()
@@ -335,7 +335,6 @@ def build_fresh_campaign(gir_id, mr, comentarios, projects, chunk_size, source_b
             "source_branch": source_branch,
             "target_branch": target_branch,
             "head_sha": mr.get("sha"),
-            "merge_commit_sha": mr.get("merge_commit_sha"),
             "state": mr.get("state"),
         },
         "groups": groups,
@@ -375,7 +374,6 @@ def reconcile_campaign(existing_doc, mr, comentarios, all_valid_ids, chunk_size)
     existing_doc["total_projects"] = sum(len(g["projects"]) for g in existing_doc["groups"])
     existing_doc["campaign_merge_request"].update({
         "head_sha": mr.get("sha"),
-        "merge_commit_sha": mr.get("merge_commit_sha"),
         "state": mr.get("state"),
     })
     return existing_doc
@@ -397,8 +395,9 @@ def build_mr_comment(execution_document):
             lines.append(f"- `{project['project_id']}` {project['project_name']} — `{project['status']}`")
         lines.append("")
     lines.append(
-        "_El MERGE de este MR es la aprobación real de la campaña: dispara "
-        "automáticamente la ejecución (job `ejecutar-grupos-gir`)._"
+        "_Corre manualmente el job `ejecutar-grupos-gir` y/o `comenzar-ejecucion` "
+        "en este mismo pipeline (mientras el MR siga abierto) para procesar esta "
+        "campaña. El merge de este MR solo la cierra formalmente._"
     )
     return "\n".join(lines)
 

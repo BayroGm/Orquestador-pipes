@@ -3,7 +3,9 @@
 Pipeline GIR - job generado dinamicamente "grupo-<id>" (uno por grupo).
 
 Corre dentro del child pipeline generado por
-gir_generar_ejecucion_grupos.py. Recibe dos variables:
+gir_generar_ejecucion_grupos.py (que a su vez corre dentro del pipeline
+de Merge Request, mientras el MR de campaña sigue abierto). Recibe dos
+variables:
   GIR_ID    -> identifica la campaña (carpeta en datos_orquestador)
   ID_GROUP  -> el group_id que le toca procesar a ESTE job (ej: "G01")
 

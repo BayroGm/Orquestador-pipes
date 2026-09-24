@@ -2,26 +2,18 @@
 """
 Pipeline GIR - job "comenzar-ejecucion" (MANUAL).
 
-Se corre a mano cuando se quiere iniciar (o reiniciar) el disparo real
-de los pipelines GIR de cada proyecto, agrupados por bloques.
-
-Direccion oficial del MR de campaña (ver gir_preparar_grupos.py):
-    source_branch : golden-image-refresh        (developer edita gir.json)
-    target_branch : golden-image-refresh-aux     (rama 100% automatica)
+Corre DENTRO del mismo pipeline de Merge Request que
+gir_preparar_grupos.py / gir_ejecutar_grupos.py (CI_PIPELINE_SOURCE ==
+"merge_request_event"), mientras el MR de campaña sigue ABIERTO. Es un
+job MANUAL, se puede correr las veces que haga falta sin necesidad de
+mergear el MR.
 
 Que hace:
-  1. Ubica el GIR_ID: busca el MR de campaña MAS RECIENTE ya fusionado
-     (golden-image-refresh -> golden-image-refresh-aux). Si no hay
-     ninguno, falla (todavia no hay nada aprobado que ejecutar).
-  2. Si el pipeline viene de un "push" (es decir, se disparo justo
-     despues de un merge real), verifica que el commit actual
-     coincida con el merge_commit_sha de ese MR -- misma logica de
-     seguridad que gir_ejecutar_grupos.py, para no reaccionar a un
-     push cualquiera en la rama automatica. Si viene de "web"
-     (alguien lo corrio a mano), no se exige esta verificacion.
-  3. Lee Golden-Image-Refresh/<GIR_ID>/ejecuciones-pendientes.json desde
+  1. Toma el MR desde las variables predefinidas de GitLab
+     (CI_MERGE_REQUEST_IID) -- no hace falta buscarlo por API.
+  2. Lee Golden-Image-Refresh/<GIR_ID>/ejecuciones-pendientes.json desde
      datos_orquestador.
-  4. Por cada "group_id" que exista en ese archivo, genera UN job en un
+  3. Por cada "group_id" que exista en ese archivo, genera UN job en un
      archivo YAML (ejecutar-grupos-child.yml), con:
        - variable ID_GROUP = ese group_id
        - variable GIR_ID   = el GIR_ID actual
@@ -30,7 +22,7 @@ Que hace:
          escribiendo al mismo tiempo el mismo ejecuciones-pendientes.json
          (evita condiciones de carrera al hacer commit).
        - script: python3 scripts/gir_ejecutar_grupo.py
-  5. Deja ese archivo como artifact para que el siguiente job
+  4. Deja ese archivo como artifact para que el siguiente job
      ("trigger-ejecucion-grupos") lo dispare como child pipeline.
 
 Este script NO modifica ejecuciones-pendientes.json ni toca ningun
@@ -61,8 +53,6 @@ CAMPAIGN_TARGET_BRANCH = os.getenv("CAMPAIGN_TARGET_BRANCH", "golden-image-refre
 DATOS_ORQUESTADOR_PROJECT_ID = os.getenv("DATOS_ORQUESTADOR_PROJECT_ID", "").strip()
 DATOS_ORQUESTADOR_BRANCH = os.getenv("DATOS_ORQUESTADOR_BRANCH", "main").strip()
 GIR_DATA_DIR = os.getenv("GIR_DATA_DIR", "Golden-Image-Refresh").strip()
-
-GIR_ID_OVERRIDE = os.getenv("GIR_ID_OVERRIDE", "").strip()
 
 # Imagen a usar en los jobs generados: por default, la misma imagen con
 # la que esta corriendo ESTE job (asi no hay que repetirla a mano).
@@ -127,45 +117,29 @@ def get_file(project_id, file_path, ref):
     return body
 
 
-def find_latest_merged_merge_request(project_id, source_branch, target_branch):
-    encoded_project = urllib.parse.quote(str(project_id), safe="")
-    params = urllib.parse.urlencode({
-        "state": "merged", "source_branch": source_branch, "target_branch": target_branch,
-        "per_page": 1, "order_by": "updated_at", "sort": "desc",
-    })
-    url = f"{CI_API_V4_URL}/projects/{encoded_project}/merge_requests?{params}"
-    status, body = api_request("GET", url)
-    if status != 200:
-        fail(f"Error buscando MR fusionado ({source_branch} -> {target_branch}) en {project_id}: HTTP {status} - {body}")
-    if isinstance(body, list) and len(body) > 0:
-        return body[0]
-    return None
-
-
 def resolve_gir_id():
-    if GIR_ID_OVERRIDE:
-        return GIR_ID_OVERRIDE
+    """
+    Este job corre DENTRO del pipeline de Merge Request (mientras el MR
+    sigue abierto), asi que GitLab ya nos da el IID directamente.
+    """
+    mr_iid = os.getenv("CI_MERGE_REQUEST_IID", "").strip()
+    source_branch = os.getenv("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME", "").strip()
+    target_branch = os.getenv("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "").strip()
 
-    mr = find_latest_merged_merge_request(CI_PROJECT_ID, CAMPAIGN_SOURCE_BRANCH, CAMPAIGN_TARGET_BRANCH)
-    if mr is None:
+    if not mr_iid:
         fail(
-            f"No hay ningun MR fusionado ({CAMPAIGN_SOURCE_BRANCH} -> {CAMPAIGN_TARGET_BRANCH}) todavia. "
-            "No hay ninguna campaña aprobada que ejecutar."
+            "Este job debe correr dentro del pipeline de Merge Request "
+            "(falta CI_MERGE_REQUEST_IID). Revisa las 'rules' en .gitlab-ci.yml."
         )
 
-    pipeline_source = os.getenv("CI_PIPELINE_SOURCE", "").strip()
-    if pipeline_source == "push":
-        current_sha = os.getenv("CI_COMMIT_SHA", "").strip()
-        merge_sha = mr.get("merge_commit_sha")
-        if not current_sha or not merge_sha or current_sha != merge_sha:
-            fail(
-                f"Este push (sha={current_sha or '?'}) NO corresponde al "
-                f"merge_commit_sha del MR de campaña !{mr['iid']} "
-                f"(merge_commit_sha={merge_sha or '?'}). No se genera nada."
-            )
-        print(f"Verificado: este push SI corresponde al merge del MR de campaña !{mr['iid']}")
+    if source_branch != CAMPAIGN_SOURCE_BRANCH or target_branch != CAMPAIGN_TARGET_BRANCH:
+        fail(
+            f"Este MR no es el MR de campaña GIR esperado. "
+            f"Se esperaba '{CAMPAIGN_SOURCE_BRANCH}' -> '{CAMPAIGN_TARGET_BRANCH}', "
+            f"pero este MR es '{source_branch}' -> '{target_branch}'."
+        )
 
-    return f"GIR-MR{mr['iid']}"
+    return f"GIR-MR{mr_iid}"
 
 
 def build_child_yaml(gir_id, group_ids):

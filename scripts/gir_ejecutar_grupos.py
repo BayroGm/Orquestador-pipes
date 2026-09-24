@@ -2,35 +2,19 @@
 """
 Pipeline GIR - job "ejecutar-grupos-gir" (reconciliacion / seguimiento).
 
-La aprobacion de la campania es el MERGE real del MR de campaña:
-
-    source_branch : golden-image-refresh        (developer edita gir.json)
-    target_branch : golden-image-refresh-aux     (rama 100% automatica)
-
-Este job se dispara:
-
-  1. AUTOMATICAMENTE, justo despues de que alguien aprueba y mergea el
-     MR (el merge hace push a golden-image-refresh-aux ->
-     CI_PIPELINE_SOURCE == "push"). IMPORTANTE: un push a esa rama NO
-     es por si solo evidencia suficiente de que hubo un merge real
-     aprobado (podria ser cualquier otro push accidental). Por eso,
-     cuando el pipeline viene de un "push", este script primero
-     VERIFICA que el commit actual (CI_COMMIT_SHA) coincida exactamente
-     con el merge_commit_sha del MR de campaña mas reciente ya
-     fusionado. Si no coincide, no se hace nada (no es el merge de
-     aprobacion) y el job termina limpio (exit 0).
-
-  2. MANUALMENTE en corridas posteriores (CI_PIPELINE_SOURCE == "web"),
-     para seguir el avance/reconciliar el estado de los MRs individuales
-     de cada proyecto, sin necesidad de que haya un nuevo merge cada vez.
-     En este caso NO se exige la verificacion de merge_commit_sha (un
-     humano decidio explicitamente correrlo).
+Corre DENTRO del mismo pipeline de Merge Request que
+gir_preparar_grupos.py (CI_PIPELINE_SOURCE == "merge_request_event"),
+mientras el MR de campaña sigue ABIERTO. Es un job MANUAL: se puede
+correr las veces que haga falta, sin necesidad de mergear el MR. El
+merge del MR NO dispara nada por si mismo -- es solo el cierre formal
+de la campaña.
 
 Que hace, por cada proyecto de cada grupo, en una sola pasada (sin loops
 bloqueantes):
 
   status == "pending":
-      - Verifica si existe la rama "golden-image-refresh" en el proyecto.
+      - Verifica si existe la rama "golden-image-refresh" en el proyecto
+        DE APLICACION (repo distinto a este).
           NO existe -> la crea a partir de su default_branch.
           SI existe -> la reutiliza.
       - Verifica si ya hay un pipeline reciente en esa rama que siga
@@ -82,7 +66,9 @@ CI_PROJECT_ID = os.getenv("CI_PROJECT_ID", "").strip()
 
 # Direccion oficial del MR de campania (ver gir_preparar_grupos.py):
 #   source = golden-image-refresh      (developer edita gir.json)
-#   target = golden-image-refresh-aux  (rama automatica, dispara ejecucion)
+#   target = golden-image-refresh-aux  (rama automatica; el merge NO
+#                                        dispara nada, solo cierra la
+#                                        campania formalmente)
 CAMPAIGN_SOURCE_BRANCH = os.getenv("CAMPAIGN_SOURCE_BRANCH", "golden-image-refresh").strip()
 CAMPAIGN_TARGET_BRANCH = os.getenv("CAMPAIGN_TARGET_BRANCH", "golden-image-refresh-aux").strip()
 GIR_BRANCH_NAME = os.getenv("GIR_BRANCH_NAME", "golden-image-refresh").strip()
@@ -90,8 +76,6 @@ GIR_BRANCH_NAME = os.getenv("GIR_BRANCH_NAME", "golden-image-refresh").strip()
 DATOS_ORQUESTADOR_PROJECT_ID = os.getenv("DATOS_ORQUESTADOR_PROJECT_ID", "").strip()
 DATOS_ORQUESTADOR_BRANCH = os.getenv("DATOS_ORQUESTADOR_BRANCH", "main").strip()
 GIR_DATA_DIR = os.getenv("GIR_DATA_DIR", "Golden-Image-Refresh").strip()
-
-GIR_ID_OVERRIDE = os.getenv("GIR_ID_OVERRIDE", "").strip()
 
 GIR_MAX_RETRIES = int(os.getenv("GIR_MAX_RETRIES", "2").strip() or "2")
 
@@ -181,23 +165,13 @@ def create_commit(project_id, branch, commit_message, actions):
     fail(f"Error creando commit en proyecto {project_id}@{branch}: HTTP {status} - {body}")
 
 
-def find_latest_merged_merge_request(project_id, source_branch, target_branch):
-    """
-    Busca el MR de campaña MAS RECIENTE ya fusionado para ese par
-    source/target.
-    """
+def get_merge_request(project_id, mr_iid):
     encoded_project = urllib.parse.quote(str(project_id), safe="")
-    params = urllib.parse.urlencode({
-        "state": "merged", "source_branch": source_branch, "target_branch": target_branch,
-        "per_page": 1, "order_by": "updated_at", "sort": "desc",
-    })
-    url = f"{CI_API_V4_URL}/projects/{encoded_project}/merge_requests?{params}"
+    url = f"{CI_API_V4_URL}/projects/{encoded_project}/merge_requests/{mr_iid}"
     status, body = api_request("GET", url)
     if status != 200:
-        fail(f"Error buscando MR fusionado ({source_branch} -> {target_branch}) en {project_id}: HTTP {status} - {body}")
-    if isinstance(body, list) and len(body) > 0:
-        return body[0]
-    return None
+        fail(f"No se pudo obtener el MR !{mr_iid}: HTTP {status} - {body}")
+    return body
 
 
 def get_branch(project_id, branch):
@@ -468,37 +442,29 @@ def build_summary_comment(execution_document):
 
 
 def resolve_gir_id_and_mr():
-    if GIR_ID_OVERRIDE:
-        mr_iid = GIR_ID_OVERRIDE.replace("GIR-MR", "")
-        encoded_project = urllib.parse.quote(str(CI_PROJECT_ID), safe="")
-        url = f"{CI_API_V4_URL}/projects/{encoded_project}/merge_requests/{mr_iid}"
-        status_code, mr = api_request("GET", url)
-        if status_code != 200:
-            fail(f"GIR_ID_OVERRIDE apunta a un MR que no se pudo consultar: HTTP {status_code} - {mr}")
-        return GIR_ID_OVERRIDE, mr
+    """
+    Este job corre DENTRO del pipeline de Merge Request (mientras el MR
+    sigue abierto), asi que GitLab ya nos da el IID directamente -- no
+    hace falta buscarlo por API.
+    """
+    mr_iid = os.getenv("CI_MERGE_REQUEST_IID", "").strip()
+    source_branch = os.getenv("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME", "").strip()
+    target_branch = os.getenv("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "").strip()
 
-    mr = find_latest_merged_merge_request(CI_PROJECT_ID, CAMPAIGN_SOURCE_BRANCH, CAMPAIGN_TARGET_BRANCH)
-    if mr is None:
-        print(f"No hay ningun MR fusionado ({CAMPAIGN_SOURCE_BRANCH} -> {CAMPAIGN_TARGET_BRANCH}) todavia. Nada que ejecutar.")
-        sys.exit(0)
+    if not mr_iid:
+        fail(
+            "Este job debe correr dentro del pipeline de Merge Request "
+            "(falta CI_MERGE_REQUEST_IID). Revisa las 'rules' en .gitlab-ci.yml."
+        )
 
-    pipeline_source = os.getenv("CI_PIPELINE_SOURCE", "").strip()
-    if pipeline_source == "push":
-        # Un push a la rama automatica NO es por si solo evidencia de
-        # que hubo un merge real aprobado. Verificamos que el commit
-        # actual sea EXACTAMENTE el merge_commit_sha de este MR.
-        current_sha = os.getenv("CI_COMMIT_SHA", "").strip()
-        merge_sha = mr.get("merge_commit_sha")
-        if not current_sha or not merge_sha or current_sha != merge_sha:
-            print(
-                f"Este push (sha={current_sha or '?'}) NO corresponde al "
-                f"merge_commit_sha del MR de campaña !{mr['iid']} "
-                f"(merge_commit_sha={merge_sha or '?'}). No es el merge de "
-                "aprobacion de la campaña; no se hace nada."
-            )
-            sys.exit(0)
-        print(f"Verificado: este push SI corresponde al merge del MR de campaña !{mr['iid']}")
+    if source_branch != CAMPAIGN_SOURCE_BRANCH or target_branch != CAMPAIGN_TARGET_BRANCH:
+        fail(
+            f"Este MR no es el MR de campaña GIR esperado. "
+            f"Se esperaba '{CAMPAIGN_SOURCE_BRANCH}' -> '{CAMPAIGN_TARGET_BRANCH}', "
+            f"pero este MR es '{source_branch}' -> '{target_branch}'."
+        )
 
+    mr = get_merge_request(CI_PROJECT_ID, mr_iid)
     return f"GIR-MR{mr['iid']}", mr
 
 
