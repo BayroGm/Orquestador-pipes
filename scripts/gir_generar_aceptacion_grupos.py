@@ -160,37 +160,37 @@ def resolve_gir_id():
     current_branch = os.getenv("CI_COMMIT_BRANCH", "").strip()
     current_sha = os.getenv("CI_COMMIT_SHA", "").strip()
 
-    # if pipeline_source != "push":
-    #     fail(
-    #         "Este job pertenece al pipeline GIR AUXILIAR y solo debe correr "
-    #         f"por un push real a '{CAMPAIGN_TARGET_BRANCH}'. "
-    #         f"Se recibio CI_PIPELINE_SOURCE='{pipeline_source}'."
-    #     )
+    if pipeline_source != "push":
+        fail(
+            "Este job pertenece al pipeline GIR AUXILIAR y solo debe correr "
+            f"por un push real a '{CAMPAIGN_TARGET_BRANCH}'. "
+            f"Se recibio CI_PIPELINE_SOURCE='{pipeline_source}'."
+        )
 
-    # if current_branch != CAMPAIGN_TARGET_BRANCH:
-    #     fail(
-    #         f"Este push no es sobre la rama esperada. Se esperaba "
-    #         f"'{CAMPAIGN_TARGET_BRANCH}', se recibio '{current_branch}'."
-    #     )
+    if current_branch != CAMPAIGN_TARGET_BRANCH:
+        fail(
+            f"Este push no es sobre la rama esperada. Se esperaba "
+            f"'{CAMPAIGN_TARGET_BRANCH}', se recibio '{current_branch}'."
+        )
 
-    # mr = find_latest_merged_merge_request(CI_PROJECT_ID, CAMPAIGN_SOURCE_BRANCH, CAMPAIGN_TARGET_BRANCH)
-    # if mr is None:
-    #     fail(
-    #         f"No hay ningun MR fusionado ({CAMPAIGN_SOURCE_BRANCH} -> {CAMPAIGN_TARGET_BRANCH}) "
-    #         "todavia. No hay ninguna campaña aprobada que procesar."
-    #     )
+    mr = find_latest_merged_merge_request(CI_PROJECT_ID, CAMPAIGN_SOURCE_BRANCH, CAMPAIGN_TARGET_BRANCH)
+    if mr is None:
+        fail(
+            f"No hay ningun MR fusionado ({CAMPAIGN_SOURCE_BRANCH} -> {CAMPAIGN_TARGET_BRANCH}) "
+            "todavia. No hay ninguna campaña aprobada que procesar."
+        )
 
-    # merge_sha = mr.get("merge_commit_sha")
-    # if not current_sha or not merge_sha or current_sha != merge_sha:
-    #     print(
-    #         f"Este push (sha={current_sha or '?'}) NO corresponde al merge_commit_sha "
-    #         f"del MR de campaña mas reciente !{mr['iid']} (merge_commit_sha={merge_sha or '?'}). "
-    #         "No es el evento de merge de campaña esperado; no se genera nada."
-    #     )
-    #     sys.exit(0)
+    merge_sha = mr.get("merge_commit_sha")
+    if not current_sha or not merge_sha or current_sha != merge_sha:
+        print(
+            f"Este push (sha={current_sha or '?'}) NO corresponde al merge_commit_sha "
+            f"del MR de campaña mas reciente !{mr['iid']} (merge_commit_sha={merge_sha or '?'}). "
+            "No es el evento de merge de campaña esperado; no se genera nada."
+        )
+        sys.exit(0)
 
-    # print(f"Verificado: este push SI corresponde al merge del MR de campaña !{mr['iid']}")
-    # return f"GIR-MR{mr['iid']}"
+    print(f"Verificado: este push SI corresponde al merge del MR de campaña !{mr['iid']}")
+    return f"GIR-MR{mr['iid']}"
 
 
 def build_child_yaml(gir_id, group_ids):
