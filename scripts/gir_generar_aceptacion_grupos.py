@@ -61,7 +61,7 @@ import urllib.request
 
 
 CI_API_V4_URL = os.getenv("CI_API_V4_URL", "").strip().rstrip("/")
-ACCESS_TOKEN = os.getenv("ACCESS_TOKEN", "").strip()
+ACCESS_TOKEN = os.getenv("ACCESS_TOKENGV", "").strip()
 CI_PROJECT_ID = os.getenv("CI_PROJECT_ID", "").strip()
 
 CAMPAIGN_SOURCE_BRANCH = os.getenv("CAMPAIGN_SOURCE_BRANCH", "golden-image-refresh").strip()
