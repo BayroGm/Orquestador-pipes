@@ -451,7 +451,7 @@ def main():
     mr_info = execution_document.get("campaign_merge_request", {})
 
     # print("\n--- FASE 1: validando proyectos del grupo ---")
-    # to_process, errors = validate_group(group)
+    to_process, errors = validate_group(group)
 
     # if errors:
     #     log_block(
