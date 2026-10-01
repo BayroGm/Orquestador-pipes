@@ -59,7 +59,7 @@ from datetime import datetime, timezone
 
 
 CI_API_V4_URL = os.getenv("CI_API_V4_URL", "").strip().rstrip("/")
-ACCESS_TOKEN = os.getenv("ACCESS_TOKENGV", "").strip()
+ACCESS_TOKEN = os.getenv("ACCESS_TOKEN", "").strip()
 CI_PROJECT_ID = os.getenv("CI_PROJECT_ID", "").strip()
 
 GIR_ID = os.getenv("GIR_ID", "").strip()
