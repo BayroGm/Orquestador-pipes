@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Pipeline GIR - job "detectar-estado-gir" (primer paso del pipeline manual).
+Pipeline GIR - job "detectar-estado-gir" (primer paso del pipeline manual / API).
 
-El pipeline se lanza a mano (Run pipeline / API) sobre la rama
+El pipeline se lanza a mano (Run pipeline) o por API sobre la rama
 CAMPAIGN_SOURCE_BRANCH. Este job decide QUE se muestra, generando un child
 pipeline (gir-estado-child.yml) con solo uno de estos dos caminos:
 
@@ -11,9 +11,10 @@ pipeline (gir-estado-child.yml) con solo uno de estos dos caminos:
         -> stage "ejecutar-grupos": comenzar-ejecucion (manual) +
            trigger-ejecucion-grupos.  GIR_JSON se ignora.
 
-  B) NO hay MR abierto (o hay MR pero su campaña nunca se guardo)
+  B) NO hay MR abierto (o hay MR pero su campaña nunca se guardó)
         -> stage "preparar": preparar-grupos-gir, que crea el MR con el
-           template a partir de GIR_JSON y arma los grupos.
+           template a partir de GIR_JSON, arma los grupos y al final lanza
+           por API un pipeline nuevo que cae en el camino A.
 
 Solo libreria estandar.
 """
@@ -80,19 +81,6 @@ def api_request(method, url, payload=None, expect_json=True, max_retries=3):
             fail(f"Fallo de red al llamar {method} {url}: {last_error}")
 
     fail(f"No se pudo completar la solicitud tras {max_retries} intentos: {last_error}")
-
-
-def get_file(project_id, file_path, ref):
-    encoded_project = urllib.parse.quote(str(project_id), safe="")
-    encoded_path = urllib.parse.quote(file_path, safe="")
-    params = urllib.parse.urlencode({"ref": ref})
-    url = f"{CI_API_V4_URL}/projects/{encoded_project}/repository/files/{encoded_path}/raw?{params}"
-    status, body = api_request("GET", url, expect_json=False)
-    if status == 404:
-        return None
-    if status != 200:
-        fail(f"Error leyendo '{file_path}' en proyecto {project_id}@{ref}: HTTP {status} - {body}")
-    return body
 
 
 def get_file(project_id, file_path, ref):

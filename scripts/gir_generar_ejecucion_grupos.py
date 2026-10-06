@@ -2,14 +2,15 @@
 """
 Pipeline GIR - job "comenzar-ejecucion" (MANUAL).
 
-Corre DENTRO del mismo pipeline de Merge Request que
-gir_preparar_grupos.py (CI_PIPELINE_SOURCE == "merge_request_event"),
-mientras el MR de campaña sigue ABIERTO. Es un job MANUAL, se puede
-correr las veces que haga falta sin necesidad de mergear el MR.
+Corre dentro del child pipeline "ejecutar-grupos" que genera
+gir_detectar_estado.py cuando detecta un MR de campaña ABIERTO
+(golden-image-refresh -> golden-image-refresh-aux) con campaña ya
+preparada. Es un job MANUAL, se puede correr las veces que haga falta
+sin necesidad de mergear el MR.
 
 Que hace:
-  1. Toma el MR desde las variables predefinidas de GitLab
-     (CI_MERGE_REQUEST_IID) -- no hace falta buscarlo por API.
+  1. Busca por API el MR de campaña ABIERTO (ya no corre como pipeline
+     de MR, asi que no existe CI_MERGE_REQUEST_IID).
   2. Lee Golden-Image-Refresh/<GIR_ID>/ejecuciones-pendientes.json desde
      datos_orquestador.
   3. Por cada "group_id" que exista en ese archivo, genera UN job en un
@@ -110,26 +111,34 @@ def get_file(project_id, file_path, ref):
     return body
 
 
+def find_open_campaign_mr(project_id, source_branch, target_branch):
+    encoded_project = urllib.parse.quote(str(project_id), safe="")
+    params = urllib.parse.urlencode({
+        "state": "opened", "source_branch": source_branch, "target_branch": target_branch,
+        "per_page": 1, "order_by": "created_at", "sort": "desc",
+    })
+    url = f"{CI_API_V4_URL}/projects/{encoded_project}/merge_requests?{params}"
+    status, body = api_request("GET", url)
+    if status != 200:
+        fail(f"Error buscando MR abierto ({source_branch} -> {target_branch}): HTTP {status} - {body}")
+    if isinstance(body, list) and body:
+        return body[0]
+    return None
+
+
 def resolve_gir_id():
     """
-    Este job corre DENTRO del pipeline de Merge Request (mientras el MR
-    sigue abierto), asi que GitLab ya nos da el IID directamente.
+    El pipeline ya no es de Merge Request, asi que el MR de campaña abierto
+    se busca por API (GitLab permite un solo MR abierto por par source/target).
     """
-    mr_iid = os.getenv("CI_MERGE_REQUEST_IID", "").strip()
-    source_branch = os.getenv("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME", "").strip()
-    target_branch = os.getenv("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "").strip()
-
-    if not mr_iid:
-        fail("Este job debe correr dentro del pipeline de Merge Request (falta CI_MERGE_REQUEST_IID).")
-
-    if source_branch != CAMPAIGN_SOURCE_BRANCH or target_branch != CAMPAIGN_TARGET_BRANCH:
+    mr = find_open_campaign_mr(CI_PROJECT_ID, CAMPAIGN_SOURCE_BRANCH, CAMPAIGN_TARGET_BRANCH)
+    if mr is None:
         fail(
-            f"Este MR no es el MR de campaña GIR esperado. "
-            f"Se esperaba '{CAMPAIGN_SOURCE_BRANCH}' -> '{CAMPAIGN_TARGET_BRANCH}', "
-            f"pero este MR es '{source_branch}' -> '{target_branch}'."
+            f"No hay MR de campaña abierto ('{CAMPAIGN_SOURCE_BRANCH}' -> '{CAMPAIGN_TARGET_BRANCH}'). "
+            "Corre el pipeline capturando GIR_JSON para que se cree."
         )
-
-    return f"GIR-MR{mr_iid}"
+    print(f"MR de campaña abierto: !{mr['iid']} ({mr.get('web_url')})")
+    return f"GIR-MR{mr['iid']}"
 
 
 def build_child_yaml(gir_id, group_ids):
@@ -201,7 +210,7 @@ def main():
     campaign_path = f"{GIR_DATA_DIR}/{gir_id}/ejecuciones-pendientes.json"
     raw_existing = get_file(DATOS_ORQUESTADOR_PROJECT_ID, campaign_path, DATOS_ORQUESTADOR_BRANCH)
     if raw_existing is None:
-        fail(f"No existe '{campaign_path}' en datos_orquestador. Corre primero preparar-grupos-gir.")
+        fail(f"No existe '{campaign_path}' en datos_orquestador. Corre primero el pipeline en modo preparar (con GIR_JSON).")
 
     execution_document = json.loads(raw_existing)
     group_ids = [g["group_id"] for g in execution_document.get("groups", [])]

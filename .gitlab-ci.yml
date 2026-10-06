@@ -2,7 +2,7 @@
 # Pipeline GIR (Golden Image Refresh) -- DOS pipelines separados por evento
 # =============================================================================
 #
-# 1) PIPELINE "GIR": se lanza A MANO (Run pipeline, o por API) sobre la rama
+# 1) PIPELINE "GIR": se lanza A MANO (Run pipeline) o por API sobre la rama
 #    golden-image-refresh (CI_PIPELINE_SOURCE == "web" | "api").
 #    Ya NO corre como pipeline de Merge Request.
 #
@@ -20,7 +20,10 @@
 #            comenzar-ejecucion (MANUAL) -> trigger-ejecucion-grupos
 #      - NO hay MR                           -> stage "preparar":
 #            preparar-grupos-gir, que CREA el MR con el template oficial
-#            a partir de GIR_JSON y arma los grupos.
+#            a partir de GIR_JSON, arma los grupos y, al terminar, LANZA POR
+#            API un pipeline nuevo (source "api") que ya cae en el camino
+#            anterior: asi "ejecutar-grupos" aparece solo, sin volver a
+#            hacer Run pipeline. (GIR_AUTO_EJECUTAR=false lo desactiva.)
 #
 # 2) PIPELINE "GIR AUXILIAR": corre como pipeline de PUSH
 #    (CI_PIPELINE_SOURCE == "push") sobre la rama golden-image-refresh-aux
@@ -57,6 +60,8 @@ variables:
   CHUNK_SIZE: "20"
   GIR_RUNNER_TAGS: "qro"
   GIT_SSL_NO_VERIFY: "true"
+  # Al crear el MR, lanzar solo un pipeline nuevo que muestre "ejecutar-grupos"
+  GIR_AUTO_EJECUTAR: "true"
   # --- INPUT del pipeline manual (aparece prellenado en Run pipeline) ---
   GIR_JSON:
     value: ""
@@ -86,7 +91,7 @@ workflow:
     - if: *gir_aux_condition
 
 # ─────────────────────────────────────────────────────────────
-# PIPELINE "GIR" -- corrida manual con input GIR_JSON
+# PIPELINE "GIR" -- corrida manual/API con input GIR_JSON
 # ─────────────────────────────────────────────────────────────
 # STAGE: detectar (AUTOMATICO)
 # Consulta por API si hay MR abierto y genera gir-estado-child.yml con

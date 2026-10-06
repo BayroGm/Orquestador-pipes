@@ -26,6 +26,10 @@ Que hace, en orden:
   4. Crea la campania en datos_orquestador (chunks de CHUNK_SIZE) o la concilia
      si ya existia (agrega solo project_id nuevos).
   5. Publica un COMENTARIO en el MR con el detalle de los grupos.
+  6. Lanza por API un pipeline nuevo en la rama de campania (GIR_AUTO_EJECUTAR,
+     por defecto true): ese pipeline detecta el MR abierto y muestra solo el
+     stage ejecutar-grupos. Si falla el lanzamiento solo avisa (la campania
+     ya quedo guardada).
 Solo libreria estandar (sin requests/pytest).
 """
 
@@ -54,6 +58,7 @@ GIR_DATA_DIR = os.getenv("GIR_DATA_DIR", "Golden-Image-Refresh").strip()
 
 CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "20").strip() or "20")
 GIR_JSON = os.getenv("GIR_JSON", "").strip()
+GIR_AUTO_EJECUTAR = os.getenv("GIR_AUTO_EJECUTAR", "true").strip().lower() in ("true", "1", "yes")
 MR_TITLE_TEMPLATE_PREFIX = "QSAI - Programa de gestión de vulnerabilidades"
 
 GIT_SSL_NO_VERIFY = os.getenv("GIT_SSL_NO_VERIFY", "false").strip().lower() in ("true", "1", "yes")
@@ -491,6 +496,22 @@ def create_campaign_mr(gir_data, projects):
     )
 
 
+def trigger_execution_pipeline(project_id, ref):
+    """
+    Lanza (por API) un pipeline NUEVO en la rama de campania, SIN GIR_JSON.
+    Ese pipeline entra por CI_PIPELINE_SOURCE == "api"; el detector ve el MR
+    abierto con su campania ya guardada y muestra solo el stage ejecutar-grupos.
+    No genera ciclo: en ese pipeline la campania ya existe, nunca vuelve a "preparar".
+    """
+    encoded_project = urllib.parse.quote(str(project_id), safe="")
+    url = f"{CI_API_V4_URL}/projects/{encoded_project}/pipeline"
+    status, body = api_request("POST", url, payload={"ref": ref})
+    if status == 201:
+        return body
+    print(f"WARN: no se pudo lanzar el pipeline de ejecucion en '{ref}': HTTP {status} - {body}")
+    return None
+
+
 def build_mr_comment(execution_document):
     gir_id = execution_document["gir_id"]
     lines = [
@@ -506,12 +527,19 @@ def build_mr_comment(execution_document):
         for project in group["projects"]:
             lines.append(f"- `{project['project_id']}` {project['project_name']} — `{project['status']}`")
         lines.append("")
-    lines.append(
-        "_Vuelve a correr el pipeline en la rama de campaña (sin capturar JSON): al detectar este MR "
-        "abierto mostrará solo el stage `ejecutar-grupos`, donde se corre manualmente `comenzar-ejecucion` "
-        "para disparar los pipelines GIR de cada proyecto. El MERGE de este MR disparará automáticamente "
-        "el **pipeline GIR AUXILIAR** (job `comenzar-aceptacion-merges`), donde se aceptarán los MRs individuales._"
-    )
+    if GIR_AUTO_EJECUTAR:
+        lines.append(
+            "_Se lanzó automáticamente un nuevo pipeline en la rama de campaña: ahí aparece el stage "
+            "`ejecutar-grupos` (corre manualmente `comenzar-ejecucion` para disparar los pipelines GIR de cada "
+            "proyecto). El MERGE de este MR disparará el **pipeline GIR AUXILIAR** (job "
+            "`comenzar-aceptacion-merges`), donde se aceptarán los MRs individuales._"
+        )
+    else:
+        lines.append(
+            "_Vuelve a correr el pipeline en la rama de campaña (sin capturar JSON): al detectar este MR "
+            "abierto mostrará solo el stage `ejecutar-grupos`. El MERGE de este MR disparará el "
+            "**pipeline GIR AUXILIAR** (job `comenzar-aceptacion-merges`)._"
+        )
     return "\n".join(lines)
 
 
@@ -609,6 +637,18 @@ def main():
     comment = build_mr_comment(execution_document)
     create_mr_note(CI_PROJECT_ID, mr["iid"], comment)
 
+    # La campaña ya quedo guardada: lanzar el pipeline que muestra "ejecutar-grupos"
+    next_pipeline = None
+    if GIR_AUTO_EJECUTAR:
+        next_pipeline = trigger_execution_pipeline(CI_PROJECT_ID, source_branch)
+
+    if not GIR_AUTO_EJECUTAR:
+        next_line = "Lanzamiento automatico desactivado (GIR_AUTO_EJECUTAR=false): corre Run pipeline a mano"
+    elif next_pipeline:
+        next_line = f"Pipeline de ejecucion lanzado: {next_pipeline.get('web_url')}"
+    else:
+        next_line = "Pipeline de ejecucion: NO se pudo lanzar, corre Run pipeline a mano"
+
     log_block("Grupos listos", [
         f"GIR_ID: {gir_id}",
         f"MR: {mr['web_url']}",
@@ -616,6 +656,7 @@ def main():
         f"Datos: datos_orquestador -> {campaign_path}",
         f"Commit: {commit.get('id')}",
         f"Comentario publicado en MR !{mr['iid']}",
+        next_line,
     ])
 
 
