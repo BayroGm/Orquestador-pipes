@@ -58,6 +58,20 @@ SSL_CONTEXT = ssl._create_unverified_context() if GIT_SSL_NO_VERIFY else None
 
 OUTPUT_FILE = "ejecutar-grupos-child.yml"
 
+# Variables que los jobs "grupo-gXX" necesitan. Este job corre un nivel arriba
+# (child 1) y SI las tiene; pero el child pipeline que se genera aqui (child 2)
+# NO las hereda, asi que se escriben explicitamente en el YAML generado.
+# ACCESS_TOKEN no se incluye a proposito (es secreto; viene de las variables
+# de CI/CD del proyecto y esta disponible en todos los niveles).
+PROPAGATED_VARS = (
+    "DATOS_ORQUESTADOR_PROJECT_ID",
+    "DATOS_ORQUESTADOR_BRANCH",
+    "GIR_DATA_DIR",
+    "GIT_SSL_NO_VERIFY",
+    "CAMPAIGN_SOURCE_BRANCH",
+    "CAMPAIGN_TARGET_BRANCH",
+)
+
 
 def fail(message):
     print(f"ERROR: {message}")
@@ -163,6 +177,17 @@ def build_child_yaml(gir_id, group_ids):
         "default:",
         f"  tags: {tags_yaml}",
         "",
+    ]
+
+    propagated = [(n, os.getenv(n, "").strip()) for n in PROPAGATED_VARS]
+    propagated = [(n, v) for n, v in propagated if v]
+    if propagated:
+        lines.append("variables:")
+        for name, value in propagated:
+            lines.append(f"  {name}: {json.dumps(value)}")
+        lines.append("")
+
+    lines += [
         "stages:",
         "  - ejecutar-grupos",
         "",
