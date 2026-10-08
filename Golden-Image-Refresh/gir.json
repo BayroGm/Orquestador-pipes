@@ -2,10 +2,6 @@
   "folio": "123456",
   "chg": "CHG0012345",
   "comentarios": "Sin impacto esperado en canales; se actualiza la imagen base de los contenedores.",
-  "contacto": {
-    "nombre": "Luis Bayro Garibay Rodriguez",
-    "telefono": "8112345678"
-  },
   "id_proyectos": [
     7146
   ]
