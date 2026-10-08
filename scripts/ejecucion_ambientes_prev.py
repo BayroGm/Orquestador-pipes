@@ -591,6 +591,22 @@ def ejecutar_prev_enviroments(data):
     if not isinstance(prev_enviroments, list):
         fail("La propiedad prev_enviroments no es una lista")
 
+    # Validar que los IDs pedidos en ORCH_INPUT existan en datos_ejecucion.json
+    if ORCH_ID_PROYECTOS:
+        ids_en_datos = {safe_string(p.get("id")) for p in prev_enviroments}
+        faltantes = sorted(ORCH_ID_PROYECTOS - ids_en_datos)
+        if faltantes:
+            print("")
+            print(f"WARN: IDs de ORCH_INPUT que NO existen en prev_enviroments: {faltantes}")
+            print(f"      IDs disponibles en datos_ejecucion.json ({len(ids_en_datos)}): "
+                  f"{sorted(ids_en_datos)[:30]}")
+            print("      Posibles causas: el proyecto no tiene CONFIG_CICD, "
+                  "datos_ejecucion.json esta desactualizado (job build), "
+                  "o el entry no trae el campo 'id'.")
+        if len(faltantes) == len(ORCH_ID_PROYECTOS):
+            fail("Ninguno de los id_proyectos existe en datos_ejecucion.json. "
+                 "No se ejecuto nada ni se modifico el repo de datos.")
+
     proyectos_procesados = 0
     releases_procesados = 0
     pipelines_ejecutados = 0
