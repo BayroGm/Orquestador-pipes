@@ -59,6 +59,8 @@ GIR_DATA_DIR = os.getenv("GIR_DATA_DIR", "Golden-Image-Refresh").strip()
 CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "20").strip() or "20")
 GIR_JSON = os.getenv("GIR_JSON", "").strip()
 GIR_AUTO_EJECUTAR = os.getenv("GIR_AUTO_EJECUTAR", "true").strip().lower() in ("true", "1", "yes")
+CONTACTO_DIRECTO = os.getenv("CONTACTO_DIRECTO", "").strip()
+
 MR_TITLE_TEMPLATE_PREFIX = "QSAI - Programa de gestión de vulnerabilidades"
 
 GIT_SSL_NO_VERIFY = os.getenv("GIT_SSL_NO_VERIFY", "false").strip().lower() in ("true", "1", "yes")
@@ -171,6 +173,27 @@ def _text(value):
         return None
     return str(value).strip()
 
+def get_contacto_directo():
+    if not CONTACTO_DIRECTO:
+        fail("CONTACTO_DIRECTO esta vacio")
+
+    try:
+        contacto = json.loads(CONTACTO_DIRECTO)
+    except json.JSONDecodeError as e:
+        fail(f"CONTACTO_DIRECTO no contiene JSON valido: {e}")
+
+    nombre = _text(contacto.get("nombre"))
+    telefono = _text(contacto.get("telefono"))
+
+    if not nombre:
+        fail("CONTACTO_DIRECTO.nombre es obligatorio")
+
+    if not telefono:
+        fail("CONTACTO_DIRECTO.telefono es obligatorio")
+
+    return nombre, telefono
+
+
 
 def validate_gir_json(raw_content, origin="gir.json"):
     """
@@ -206,17 +229,6 @@ def validate_gir_json(raw_content, origin="gir.json"):
     if not comentarios:
         errors.append("'comentarios' es obligatorio (se usa en 'Impacto en Canales' del MR)")
 
-    contacto = raw_content.get("contacto")
-    contacto_nombre = contacto_telefono = None
-    if not isinstance(contacto, dict):
-        errors.append("'contacto' debe ser un objeto {\"nombre\": ..., \"telefono\": ...}")
-    else:
-        contacto_nombre = _text(contacto.get("nombre"))
-        contacto_telefono = _text(contacto.get("telefono"))
-        if not contacto_nombre:
-            errors.append("'contacto.nombre' es obligatorio")
-        if not contacto_telefono:
-            errors.append("'contacto.telefono' es obligatorio")
 
     ids = raw_content.get("id_proyectos")
     valid_ids = []
@@ -249,9 +261,7 @@ def validate_gir_json(raw_content, origin="gir.json"):
         "folio": folio,
         "chg": chg,
         "comentarios": comentarios,
-        "contacto_nombre": contacto_nombre,
-        "contacto_telefono": contacto_telefono,
-        "id_proyectos": valid_ids,
+        "id_proyectos": valid_ids
     }
 
 
@@ -420,7 +430,7 @@ def build_mr_title(gir_data, year):
     )
 
 
-def build_mr_description(gir_data, projects, year):
+def build_mr_description(gir_data, projects, year, contacto):
     lines = [
         f"F-{gir_data['folio']} - {MR_TITLE_TEMPLATE_PREFIX} {year} - {year + 1}",
         "",
@@ -437,12 +447,12 @@ def build_mr_description(gir_data, projects, year):
         "",
         "**Datos de contacto directo en caso de REVERSO**",
         "",
-        f"{gir_data['contacto_nombre']} · {gir_data['contacto_telefono']}",
+        f"{contacto['nombre']} · {contacto['telefono']}",
     ]
     return "\n".join(lines)
 
 
-def ensure_source_branch_with_json(gir_data):
+def ensure_source_branch_with_json(gir_data, contacto):
     """
     Deja en la rama origen (CAMPAIGN_SOURCE_BRANCH) el gir.json capturado.
     - Si la rama no existe, la crea desde CAMPAIGN_TARGET_BRANCH.
@@ -453,12 +463,12 @@ def ensure_source_branch_with_json(gir_data):
         create_branch(CI_PROJECT_ID, CAMPAIGN_SOURCE_BRANCH, CAMPAIGN_TARGET_BRANCH)
 
     content = json.dumps({
-        "folio": gir_data["folio"],
-        "chg": gir_data["chg"],
-        "comentarios": gir_data["comentarios"],
-        "contacto": {"nombre": gir_data["contacto_nombre"], "telefono": gir_data["contacto_telefono"]},
-        "id_proyectos": gir_data["id_proyectos"],
-    }, indent=2, ensure_ascii=False) + "\n"
+    "folio": gir_data["folio"],
+    "chg": gir_data["chg"],
+    "comentarios": gir_data["comentarios"],
+    "id_proyectos": gir_data["id_proyectos"]
+}, indent=2, ensure_ascii=False) + "\n"
+
 
     current = get_file(CI_PROJECT_ID, GIR_JSON_PATH, CAMPAIGN_SOURCE_BRANCH)
     if current is not None and current.strip() == content.strip():
@@ -475,7 +485,7 @@ def ensure_source_branch_with_json(gir_data):
     print(f"gir.json commiteado en '{CAMPAIGN_SOURCE_BRANCH}': {commit.get('id')}")
 
 
-def create_campaign_mr(gir_data, projects):
+def create_campaign_mr(gir_data, projects, contacto):
     year = datetime.now(timezone.utc).year
     encoded_project = urllib.parse.quote(str(CI_PROJECT_ID), safe="")
     url = f"{CI_API_V4_URL}/projects/{encoded_project}/merge_requests"
@@ -483,7 +493,12 @@ def create_campaign_mr(gir_data, projects):
         "source_branch": CAMPAIGN_SOURCE_BRANCH,
         "target_branch": CAMPAIGN_TARGET_BRANCH,
         "title": build_mr_title(gir_data, year),
-        "description": build_mr_description(gir_data, projects, year),
+        "description": build_mr_description(
+            gir_data,
+            projects,
+            year,
+            contacto
+        ),
         "remove_source_branch": False,
         "squash": False,
     }
@@ -576,12 +591,16 @@ def main():
         except json.JSONDecodeError as e:
             fail(f"GIR_JSON no contiene JSON valido: {e}")
         gir_data = validate_gir_json(raw_content, "GIR_JSON")
+        contacto = get_contacto_directo()
         project_ids = gir_data["id_proyectos"]
         print(f"id_proyectos declarados: {project_ids}")
         print(f"folio: F-{gir_data['folio']} | chg: {gir_data['chg']}")
 
         projects = enrich_projects(project_ids)
-        ensure_source_branch_with_json(gir_data)
+        ensure_source_branch_with_json(
+    gir_data,
+    contacto
+)
         mr = create_campaign_mr(gir_data, projects)
         print(f"MR de campaña creado: !{mr['iid']} ({mr['web_url']})")
     else:
