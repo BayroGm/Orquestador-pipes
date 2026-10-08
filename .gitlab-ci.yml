@@ -70,7 +70,7 @@ build:
     # - python3 --version
     # - git --version
     # - python3 scripts/build_datos_ejecucion.py
-    - echo "si"
+    - python3 scripts/build_datos_por_ids.py
 
 generate-run-job:
   stage: build
