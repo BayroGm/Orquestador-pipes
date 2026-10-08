@@ -7,6 +7,9 @@ stages:
 
 
 variables:
+  ORCH_INPUT:
+    value: '{"id_proyectos": []}'
+    description: 'JSON de entrada con los IDs de proyecto GitLab. Ejemplo: {"id_proyectos": [1234, 4567, 7890]}'
   GROUP_ID_SEARCH: "480"
   GROUP_VARIABLE_NAME: "CONFIG_CICD"
   CONFIG_CICD_DIR: "config-cicds"
@@ -28,6 +31,17 @@ variables:
 
 
 
+validate-input:
+  stage: build
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - when: always
+  script:
+    - python3 --version
+    - python3 scripts/validar_input.py
 sync-config:
   stage: build
   image:
@@ -65,6 +79,7 @@ generate-run-job:
     name: quay.ocp.banorte.com/base/helm:git
   needs:
     - job: build
+    - job: validate-input
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       when: never
@@ -130,5 +145,3 @@ trigger-production:
       - artifact: production-child.yml
         job: generate-run-job
     strategy: depend
-
-
