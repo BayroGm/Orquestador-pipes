@@ -9,14 +9,17 @@ CAMPAIGN_SOURCE_BRANCH, capturando la variable GIR_JSON con el contenido:
     {
       "folio": "123456", "chg": "CHG0012345",
       "comentarios": "texto libre",
-      "contacto": {"nombre": "...", "telefono": "..."},
       "id_proyectos": [102, 100, ...]
     }
+El contacto directo de REVERSO ya NO se captura en GIR_JSON: se lee desde
+la variable de CI/CD CONTACTO_DIRECTO (tipo Variable, no File), con el
+formato:
+    {"nombre": "...", "telefono": "..."}
 Que hace, en orden:
   1. Busca el MR de campania ABIERTO (golden-image-refresh -> golden-image-refresh-aux)
      por API (ya no corre como pipeline de MR, no existe CI_MERGE_REQUEST_IID).
   2. Si NO existe MR:
-       a) valida GIR_JSON y consulta cada proyecto en GitLab,
+       a) valida GIR_JSON y lee CONTACTO_DIRECTO, consulta cada proyecto en GitLab,
        b) asegura la rama origen (la crea desde la rama destino si no existe)
           y commitea ahi Golden-Image-Refresh/gir.json con el JSON capturado,
        c) CREA el MR con el template oficial (titulo + descripcion).
@@ -173,6 +176,7 @@ def _text(value):
         return None
     return str(value).strip()
 
+
 def get_contacto_directo():
     if not CONTACTO_DIRECTO:
         fail("CONTACTO_DIRECTO esta vacio")
@@ -191,18 +195,16 @@ def get_contacto_directo():
     if not telefono:
         fail("CONTACTO_DIRECTO.telefono es obligatorio")
 
-    return nombre, telefono
-
+    return {"nombre": nombre, "telefono": telefono}
 
 
 def validate_gir_json(raw_content, origin="gir.json"):
     """
     Esquema:
       {"folio": "123456", "chg": "CHG0012345", "comentarios": "...",
-       "contacto": {"nombre": "...", "telefono": "..."},
        "id_proyectos": [102, 100]}
     Devuelve un dict normalizado:
-      folio, chg, comentarios, contacto_nombre, contacto_telefono, id_proyectos
+      folio, chg, comentarios, id_proyectos
     """
     if not isinstance(raw_content, dict):
         fail(f"{origin} debe ser un objeto JSON, se recibio: {type(raw_content).__name__}")
@@ -228,7 +230,6 @@ def validate_gir_json(raw_content, origin="gir.json"):
     comentarios = comentarios.strip()
     if not comentarios:
         errors.append("'comentarios' es obligatorio (se usa en 'Impacto en Canales' del MR)")
-
 
     ids = raw_content.get("id_proyectos")
     valid_ids = []
@@ -261,7 +262,7 @@ def validate_gir_json(raw_content, origin="gir.json"):
         "folio": folio,
         "chg": chg,
         "comentarios": comentarios,
-        "id_proyectos": valid_ids
+        "id_proyectos": valid_ids,
     }
 
 
@@ -457,18 +458,20 @@ def ensure_source_branch_with_json(gir_data, contacto):
     Deja en la rama origen (CAMPAIGN_SOURCE_BRANCH) el gir.json capturado.
     - Si la rama no existe, la crea desde CAMPAIGN_TARGET_BRANCH.
     - Si el archivo ya tiene exactamente ese contenido, no commitea.
+    NOTA: 'contacto' ya NO se guarda dentro de gir.json (viene de la
+    variable CONTACTO_DIRECTO), se recibe aqui solo por si en el futuro
+    se decide persistirlo junto con el resto de la campaña.
     """
     if get_branch(CI_PROJECT_ID, CAMPAIGN_SOURCE_BRANCH) is None:
         print(f"La rama '{CAMPAIGN_SOURCE_BRANCH}' no existe -> se crea desde '{CAMPAIGN_TARGET_BRANCH}'")
         create_branch(CI_PROJECT_ID, CAMPAIGN_SOURCE_BRANCH, CAMPAIGN_TARGET_BRANCH)
 
     content = json.dumps({
-    "folio": gir_data["folio"],
-    "chg": gir_data["chg"],
-    "comentarios": gir_data["comentarios"],
-    "id_proyectos": gir_data["id_proyectos"]
-}, indent=2, ensure_ascii=False) + "\n"
-
+        "folio": gir_data["folio"],
+        "chg": gir_data["chg"],
+        "comentarios": gir_data["comentarios"],
+        "id_proyectos": gir_data["id_proyectos"],
+    }, indent=2, ensure_ascii=False) + "\n"
 
     current = get_file(CI_PROJECT_ID, GIR_JSON_PATH, CAMPAIGN_SOURCE_BRANCH)
     if current is not None and current.strip() == content.strip():
@@ -497,7 +500,7 @@ def create_campaign_mr(gir_data, projects, contacto):
             gir_data,
             projects,
             year,
-            contacto
+            contacto,
         ),
         "remove_source_branch": False,
         "squash": False,
@@ -597,11 +600,8 @@ def main():
         print(f"folio: F-{gir_data['folio']} | chg: {gir_data['chg']}")
 
         projects = enrich_projects(project_ids)
-        ensure_source_branch_with_json(
-    gir_data,
-    contacto
-)
-        mr = create_campaign_mr(gir_data, projects)
+        ensure_source_branch_with_json(gir_data, contacto)
+        mr = create_campaign_mr(gir_data, projects, contacto)
         print(f"MR de campaña creado: !{mr['iid']} ({mr['web_url']})")
     else:
         # --- Recuperacion: el MR ya existe pero la campaña no se guardo ---
