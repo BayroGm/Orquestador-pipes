@@ -44,6 +44,23 @@ SKIP_CI_COMMIT_MESSAGE = os.getenv(
 TARGET_BRANCH = os.getenv("TARGET_BRANCH", "").strip().lower()
 
 
+ORCH_ID_PROYECTOS = {
+    item.strip()
+    for item in os.getenv("ORCH_ID_PROYECTOS", "").split(",")
+    if item.strip()
+}
+
+
+def project_selected(project_id):
+    """
+    True si el proyecto esta en ORCH_ID_PROYECTOS (input JSON del pipeline).
+    Si la variable esta vacia no se filtra nada (comportamiento legacy).
+    """
+    if not ORCH_ID_PROYECTOS:
+        return True
+    return str(project_id).strip() in ORCH_ID_PROYECTOS
+
+
 def fail(message):
     print(f"ERROR: {message}")
     sys.exit(1)
@@ -586,6 +603,9 @@ def ejecutar_prev_enviroments(data):
         project_name = safe_string(project_item.get("name"))
         project_path = safe_string(project_item.get("path"))
 
+        if not project_selected(project_id):
+            continue
+
         releases = project_item.get("releases", [])
 
         if not isinstance(releases, list):
@@ -902,6 +922,7 @@ def main():
     print(f"DATOS_EJECUCION_FILE={DATOS_EJECUCION_FILE}")
     print(f"PENDIENTES_FILE={PENDIENTES_FILE}")
     print(f"TARGET_BRANCH={TARGET_BRANCH or '(todos)'}")
+    print(f"ORCH_ID_PROYECTOS={','.join(sorted(ORCH_ID_PROYECTOS)) or '(todos)'}")
 
     clone_datos_orquestador()
 

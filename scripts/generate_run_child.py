@@ -25,6 +25,8 @@ import urllib.parse
 import urllib.request
 import urllib.error
 
+from validar_input import parse_input
+
 
 CI_COMMIT_BRANCH = os.getenv("CI_COMMIT_BRANCH", "").strip()
 CI_PROJECT_ID = os.getenv("CI_PROJECT_ID", "").strip()
@@ -41,6 +43,8 @@ REPORTES_DIR = os.getenv("REPORTES_DIR", "reportes").strip()
 IMAGE = os.getenv("CI_JOB_IMAGE", "quay.ocp.banorte.com/base/helm:git").strip()
 
 OUTPUT_FILE = "run-child.yml"
+# IDs de proyecto (CSV) tomados del input JSON (ORCH_INPUT). Se llena en main().
+ORCH_ID_PROYECTOS = ""
 PRODUCTION_CHILD_FILE = "production-child.yml"
 
 
@@ -91,6 +95,7 @@ stages:
   variables:
     GROUP_ID_SEARCH: "{GROUP_ID_SEARCH}"
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
@@ -111,6 +116,7 @@ rerun-pendings:
   when: manual
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
@@ -134,6 +140,7 @@ report-creates:
   when: manual
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
@@ -153,6 +160,7 @@ reports-status:
   when: manual
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
@@ -200,6 +208,7 @@ trigger-sala-a:
   allow_failure: false
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
@@ -220,6 +229,7 @@ trigger-sala-b:
   allow_failure: false
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
@@ -248,6 +258,7 @@ reports-status-prod:
   when: manual
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
@@ -264,15 +275,18 @@ def main():
     if not CI_COMMIT_BRANCH:
         fail("CI_COMMIT_BRANCH esta vacio")
 
-    job_name = f"run-{CI_COMMIT_BRANCH}-environment"
+    global ORCH_ID_PROYECTOS
+    ids = parse_input()
+    ORCH_ID_PROYECTOS = ",".join(str(i) for i in ids)
 
+    job_name = f"run-{CI_COMMIT_BRANCH}-environment"
     print("====================================")
     print("Generando child pipeline")
     print("====================================")
     print(f"Rama        : {CI_COMMIT_BRANCH}")
     print(f"Nombre job  : {job_name}")
     print(f"Archivo     : {OUTPUT_FILE}")
-
+    print(f"Proyectos   : {len(ids)} -> {ORCH_ID_PROYECTOS}")
     # Ruta del archivo de pendientes especifica para esta rama
     pendientes_file = f"{PENDIENTES_DIR}/{CI_COMMIT_BRANCH}/ejecuciones_pendientes.json"
     # Directorio de reportes especifico para esta rama
@@ -319,6 +333,7 @@ reports-status:
   when: on_success
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
@@ -343,6 +358,7 @@ rerun-pendings:
   when: manual
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"

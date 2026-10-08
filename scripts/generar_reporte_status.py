@@ -63,6 +63,53 @@ COMMIT_MESSAGE = os.getenv(
 # Utilidades generales
 # ─────────────────────────────────────────
 
+ORCH_ID_PROYECTOS = {
+    item.strip()
+    for item in os.getenv("ORCH_ID_PROYECTOS", "").split(",")
+    if item.strip()
+}
+
+
+def project_selected(project_id):
+    """
+    True si el proyecto esta en ORCH_ID_PROYECTOS (input JSON del pipeline).
+    Si la variable esta vacia no se filtra nada (comportamiento legacy).
+    """
+    if not ORCH_ID_PROYECTOS:
+        return True
+    return str(project_id).strip() in ORCH_ID_PROYECTOS
+
+
+def filtrar_datos_por_ids(datos):
+    """
+    Devuelve una copia de datos_ejecucion solo con los proyectos de id_proyectos.
+    No modifica el archivo original (este script solo lee).
+    """
+    if not ORCH_ID_PROYECTOS:
+        return datos
+
+    filtrado = dict(datos)
+
+    prev = datos.get("prev_enviroments", [])
+    if isinstance(prev, list):
+        filtrado["prev_enviroments"] = [
+            p for p in prev if project_selected(p.get("id"))
+        ]
+
+    main_section = datos.get("main", {})
+    if isinstance(main_section, dict):
+        main_filtrado = dict(main_section)
+        for key in ("projects", "sala_a", "sala_b"):
+            if isinstance(main_section.get(key), list):
+                main_filtrado[key] = [
+                    p for p in main_section[key] if project_selected(p.get("id"))
+                ]
+        filtrado["main"] = main_filtrado
+
+    print(f"Filtro id_proyectos activo: {sorted(ORCH_ID_PROYECTOS)}")
+    return filtrado
+
+
 def fail(message):
     print(f"ERROR: {message}")
     sys.exit(1)
@@ -1070,6 +1117,7 @@ def main():
     clone_datos_orquestador()
 
     datos = load_datos_ejecucion()
+    datos = filtrar_datos_por_ids(datos)
     pendientes = load_pendientes()
     proyectos_excluidos = load_proyectos_excluidos()
 
