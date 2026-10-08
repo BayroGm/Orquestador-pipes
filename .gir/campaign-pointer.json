@@ -1,0 +1,15 @@
+{
+  "gir_id": "GIR-20260924-010848-P530606",
+  "created_at": "2026-09-24T01:08:50.342316+00:00",
+  "datos_orquestador_project_id": "7126",
+  "datos_orquestador_branch": "main",
+  "data_path": "Golden-Image-Refresh/GIR-20260924-010848-P530606",
+  "datos_orquestador_commit_sha": "c2eac3ae70362877a6881d767e54720d9d950c85",
+  "root_pipeline": {
+    "pipeline_id": "530606",
+    "pipeline_url": "https://lnxocpgit1.dev.ocp.banorte.com:5443/desarrollo/desarrollo-y-servicios/desarrollo-multicanalidad/ap0162-mca/orchestator/-/pipelines/530606"
+  },
+  "total_projects": 1,
+  "total_groups": 1,
+  "chunk_size": 20
+}
