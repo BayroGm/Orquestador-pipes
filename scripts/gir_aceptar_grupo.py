@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
 """
 Pipeline GIR AUXILIAR - job generado dinamicamente "grupo-aceptar-<id>".
-
 Corre dentro del child pipeline generado por
 gir_generar_aceptacion_grupos.py. Recibe dos variables:
   GIR_ID    -> identifica la campaña (carpeta en datos_orquestador)
   ID_GROUP  -> el group_id que le toca procesar a ESTE job (ej: "G01")
-
 Objetivo: aceptar (aprobar + mergear) el MR individual de cada proyecto
 del grupo (golden-image-refresh -> rama principal DEL PROYECTO DE
 APLICACION), pero SOLO si TODOS los proyectos del grupo estan
 realmente listos. Es un proceso de dos fases:
-
   FASE 1 - VALIDAR (no modifica nada, no aprueba, no mergea):
     Por cada proyecto del grupo (que no este ya "merged"):
       a) Busca el MR abierto con source_branch = golden-image-refresh
@@ -24,7 +21,6 @@ realmente listos. Es un proceso de dos fases:
          usando detailed_merge_status (o merge_status como fallback).
          Si no es mergeable (conflictos, aprobaciones pendientes,
          etc.) -> error.
-
     Si CUALQUIER proyecto del grupo tiene error:
       -> se imprime en consola la lista COMPLETA de proyectos con
          problema (uno por uno, con el motivo exacto).
@@ -35,10 +31,12 @@ realmente listos. Es un proceso de dos fases:
          ejemplo re-disparando su pipeline GIR manualmente) y luego
          volver a correr este mismo job (o volver a correr
          "comenzar-aceptacion-merges" para regenerar todos los grupos).
-
   FASE 2 - ACEPTAR (solo si la Fase 1 no encontro ningun error):
     Por cada proyecto validado:
-      - Aprueba el MR (best-effort: si el proyecto no requiere
+      - Aprueba el MR usando ACCESS_TOKENGV (token de un usuario que
+        pertenece al grupo "Gestion Versiones", ya que el MR requiere
+        1 aprobacion proveniente EXACTAMENTE de ese grupo de
+        aprobadores -- best-effort: si el proyecto no requiere
         aprobaciones, esto se ignora sin detener el proceso).
       - Mergea el MR (should_remove_source_branch=false, para no
         borrar la rama golden-image-refresh -- la siguiente campaña
@@ -48,15 +46,12 @@ realmente listos. Es un proceso de dos fases:
     Se hace commit de TODO el grupo en un solo commit a
     datos_orquestador, y se publica un comentario de resumen en el MR
     de campaña.
-
     Si durante la Fase 2 algun merge individual falla pese a haber
     pasado la validacion (condicion de carrera improbable), se
     continua con los demas proyectos del grupo, se guarda el avance
     parcial, y al final se reporta el error y se sale con exit(1).
-
 Solo libreria estandar.
 """
-
 import json
 import os
 import ssl
@@ -67,21 +62,20 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
-
 CI_API_V4_URL = os.getenv("CI_API_V4_URL", "").strip().rstrip("/")
 ACCESS_TOKEN = os.getenv("ACCESS_TOKEN", "").strip()
+# Token de un usuario miembro del grupo "Gestion Versiones": se usa
+# EXCLUSIVAMENTE para aprobar el MR, ya que GitLab exige que la
+# aprobacion provenga de alguien de ese grupo de approvers.
+ACCESS_TOKENGV = os.getenv("ACCESS_TOKENGV", "").strip()
 CI_PROJECT_ID = os.getenv("CI_PROJECT_ID", "").strip()
-
 GIR_ID = os.getenv("GIR_ID", "").strip()
 ID_GROUP = os.getenv("ID_GROUP", "").strip()
-
 DATOS_ORQUESTADOR_PROJECT_ID = os.getenv("DATOS_ORQUESTADOR_PROJECT_ID", "").strip()
 DATOS_ORQUESTADOR_BRANCH = os.getenv("DATOS_ORQUESTADOR_BRANCH", "main").strip()
 GIR_DATA_DIR = os.getenv("GIR_DATA_DIR", "Golden-Image-Refresh").strip()
-
 GIT_SSL_NO_VERIFY = os.getenv("GIT_SSL_NO_VERIFY", "false").strip().lower() in ("true", "1", "yes")
 SSL_CONTEXT = ssl._create_unverified_context() if GIT_SSL_NO_VERIFY else None
-
 REQUIRED_PIPELINE_STATUS = "success"
 MERGEABLE_DETAILED_STATUS = "mergeable"
 MERGEABLE_LEGACY_STATUS = "can_be_merged"
@@ -106,14 +100,17 @@ def now_iso():
 # ─────────────────────────────────────────
 # Cliente API GitLab (urllib puro)
 # ─────────────────────────────────────────
-
-def api_request(method, url, payload=None, expect_json=True, max_retries=3):
+def api_request(method, url, payload=None, expect_json=True, max_retries=3, token=None):
+    """
+    'token' permite usar un PRIVATE-TOKEN distinto al ACCESS_TOKEN global
+    para una llamada puntual (por ejemplo, ACCESS_TOKENGV al aprobar).
+    Si no se especifica, se usa ACCESS_TOKEN (comportamiento de siempre).
+    """
     data_bytes = None
-    headers = {"PRIVATE-TOKEN": ACCESS_TOKEN}
+    headers = {"PRIVATE-TOKEN": token or ACCESS_TOKEN}
     if payload is not None:
         data_bytes = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
-
     last_error = None
     for attempt in range(1, max_retries + 1):
         request = urllib.request.Request(url, data=data_bytes, headers=headers, method=method)
@@ -137,7 +134,6 @@ def api_request(method, url, payload=None, expect_json=True, max_retries=3):
                 time.sleep(1.5 * attempt)
                 continue
             fail(f"Fallo de red al llamar {method} {url}: {last_error}")
-
     fail(f"No se pudo completar la solicitud tras {max_retries} intentos: {last_error}")
 
 
@@ -215,12 +211,16 @@ def approve_merge_request(project_id, mr_iid):
     Best-effort: si el proyecto no tiene aprobaciones configuradas, o
     el MR ya estaba aprobado, no se considera un error -- simplemente
     se continua hacia el merge.
+    IMPORTANTE: se usa ACCESS_TOKENGV (y NO el ACCESS_TOKEN general),
+    porque el MR exige 1 aprobacion proveniente del grupo de approvers
+    "Gestion Versiones"; aprobar con un token que no pertenece a ese
+    grupo no cuenta para satisfacer el requisito de aprobacion.
     """
     encoded_project = urllib.parse.quote(str(project_id), safe="")
     url = f"{CI_API_V4_URL}/projects/{encoded_project}/merge_requests/{mr_iid}/approve"
-    status, body = api_request("POST", url)
+    status, body = api_request("POST", url, token=ACCESS_TOKENGV)
     if status in (200, 201):
-        print(f"  [{project_id}] MR !{mr_iid} aprobado")
+        print(f"  [{project_id}] MR !{mr_iid} aprobado (Gestion Versiones)")
     elif status == 409:
         print(f"  [{project_id}] MR !{mr_iid} ya estaba aprobado")
     else:
@@ -251,7 +251,6 @@ def create_mr_note(project_id, mr_iid, body_text):
 # ─────────────────────────────────────────
 # Checks: "cuando un MR ya se puede mergear"
 # ─────────────────────────────────────────
-
 def get_mr_root_pipeline_status(project_id, mr):
     """
     El "pipeline root" es el pipeline asociado al commit actual del MR
@@ -263,12 +262,10 @@ def get_mr_root_pipeline_status(project_id, mr):
     head_pipeline = mr.get("head_pipeline")
     if head_pipeline and head_pipeline.get("status"):
         return head_pipeline.get("status"), head_pipeline.get("id"), head_pipeline.get("web_url")
-
     pipelines = list_mr_pipelines(project_id, mr["iid"])
     if pipelines:
         p = pipelines[0]
         return p.get("status"), p.get("id"), p.get("web_url")
-
     return None, None, None
 
 
@@ -293,7 +290,6 @@ def get_mergeability_label(mr):
 # ─────────────────────────────────────────
 # Fase 1: validar todo el grupo
 # ─────────────────────────────────────────
-
 def validate_group(group):
     """
     Regresa (to_process, errors):
@@ -303,15 +299,12 @@ def validate_group(group):
     """
     to_process = []
     errors = []
-
     for project_entry in group["projects"]:
         project_id = project_entry["project_id"]
         project_name = project_entry.get("project_name", "")
-
         if project_entry.get("status") == "merged":
             print(f"  [{project_id}] ya esta 'merged', se omite")
             continue
-
         branch_name = project_entry["gir_branch"]["name"]
         mr_iid = find_open_mr_iid(project_id, branch_name)
         if mr_iid is None:
@@ -320,9 +313,7 @@ def validate_group(group):
                 f"(source_branch='{branch_name}') todavia"
             )
             continue
-
         mr = get_merge_request(project_id, mr_iid)
-
         pipeline_status, pipeline_id, pipeline_url = get_mr_root_pipeline_status(project_id, mr)
         if pipeline_status != REQUIRED_PIPELINE_STATUS:
             ref = f"#{pipeline_id}" if pipeline_id else "sin pipeline"
@@ -332,24 +323,20 @@ def validate_group(group):
                 f"(se requiere '{REQUIRED_PIPELINE_STATUS}'). {pipeline_url or ''}"
             )
             continue
-
         if not is_mergeable(mr):
             errors.append(
                 f"project_id={project_id} ({project_name}): MR !{mr_iid} no es mergeable "
                 f"actualmente (estado='{get_mergeability_label(mr)}')"
             )
             continue
-
         print(f"  [{project_id}] MR !{mr_iid}: pipeline root OK ({pipeline_status}), mergeable OK")
         to_process.append((project_entry, mr))
-
     return to_process, errors
 
 
 # ─────────────────────────────────────────
 # Fase 2: aceptar (aprobar + mergear)
 # ─────────────────────────────────────────
-
 def accept_group(to_process):
     """
     Regresa merge_errors: lista de strings con los proyectos donde el
@@ -357,21 +344,16 @@ def accept_group(to_process):
     Modifica los project_entry en sitio (status, merge_request, main_pipeline).
     """
     merge_errors = []
-
     for project_entry, mr in to_process:
         project_id = project_entry["project_id"]
         mr_iid = mr["iid"]
-
         approve_merge_request(project_id, mr_iid)
         merged_mr = merge_merge_request(project_id, mr_iid)
-
         if merged_mr is None:
             merge_errors.append(f"project_id={project_id}: fallo el merge de !{mr_iid} pese a la validacion previa")
             project_entry["error"] = f"Fallo el merge de !{mr_iid} durante la fase de aceptacion"
             continue
-
         print(f"  [{project_id}] MR !{mr_iid} mergeado correctamente")
-
         project_entry["status"] = "merged"
         project_entry["error"] = None
         project_entry["updated_at"] = now_iso()
@@ -382,7 +364,6 @@ def accept_group(to_process):
             "state": merged_mr.get("state"),
             "merge_commit_sha": merged_mr.get("merge_commit_sha"),
         }
-
         merge_sha = merged_mr.get("merge_commit_sha")
         if merge_sha:
             main_pipelines = list_pipelines_by_sha(project_id, merge_sha, per_page=1)
@@ -392,7 +373,6 @@ def accept_group(to_process):
                     "pipeline_url": main_pipelines[0].get("web_url"),
                     "status": main_pipelines[0].get("status"),
                 }
-
     return merge_errors
 
 
@@ -419,12 +399,13 @@ def build_error_comment(gir_id, id_group, errors):
 # ─────────────────────────────────────────
 # main
 # ─────────────────────────────────────────
-
 def main():
     if not CI_API_V4_URL:
         fail("CI_API_V4_URL esta vacio")
     if not ACCESS_TOKEN:
         fail("ACCESS_TOKEN esta vacio")
+    if not ACCESS_TOKENGV:
+        fail("ACCESS_TOKENGV esta vacio (se necesita para aprobar como Gestion Versiones)")
     if not CI_PROJECT_ID:
         fail("CI_PROJECT_ID esta vacio")
     if not DATOS_ORQUESTADOR_PROJECT_ID:
@@ -433,46 +414,37 @@ def main():
         fail("GIR_ID esta vacio")
     if not ID_GROUP:
         fail("ID_GROUP esta vacio")
-
     print("====================================")
     print(f"Aceptando merges del grupo {ID_GROUP} de {GIR_ID}")
     print("====================================")
-
     campaign_path = f"{GIR_DATA_DIR}/{GIR_ID}/ejecuciones-pendientes.json"
     raw_existing = get_file(DATOS_ORQUESTADOR_PROJECT_ID, campaign_path, DATOS_ORQUESTADOR_BRANCH)
     if raw_existing is None:
         fail(f"No existe '{campaign_path}' en datos_orquestador")
-
     execution_document = json.loads(raw_existing)
     group = next((g for g in execution_document["groups"] if g["group_id"] == ID_GROUP), None)
     if group is None:
         fail(f"No se encontro el grupo '{ID_GROUP}' dentro de '{campaign_path}'")
-
     mr_info = execution_document.get("campaign_merge_request", {})
-
-    # print("\n--- FASE 1: validando proyectos del grupo ---")
+    print("\n--- FASE 1: validando proyectos del grupo ---")
     to_process, errors = validate_group(group)
-
-    # if errors:
-    #     log_block(
-    #         f"Grupo {ID_GROUP}: {len(errors)} proyecto(s) con problemas -- NO se acepto ningun merge",
-    #         errors,
-    #     )
-    #     if mr_info.get("iid"):
-    #         create_mr_note(mr_info["project_id"], mr_info["iid"], build_error_comment(GIR_ID, ID_GROUP, errors))
-    #     fail(
-    #         f"Grupo {ID_GROUP}: {len(errors)} proyecto(s) no estan listos para mergear. "
-    #         "Revisalos, corrige/reintenta su pipeline manualmente, y vuelve a correr "
-    #         "'comenzar-aceptacion-merges' cuando esten listos."
-    #     )
-
-    # if not to_process:
-    #     print(f"\nTodos los proyectos del grupo {ID_GROUP} ya estaban 'merged'. Nada que hacer.")
-    #     return
-
+    if errors:
+        log_block(
+            f"Grupo {ID_GROUP}: {len(errors)} proyecto(s) con problemas -- NO se acepto ningun merge",
+            errors,
+        )
+        if mr_info.get("iid"):
+            create_mr_note(mr_info["project_id"], mr_info["iid"], build_error_comment(GIR_ID, ID_GROUP, errors))
+        fail(
+            f"Grupo {ID_GROUP}: {len(errors)} proyecto(s) no estan listos para mergear. "
+            "Revisalos, corrige/reintenta su pipeline manualmente, y vuelve a correr "
+            "'comenzar-aceptacion-merges' cuando esten listos."
+        )
+    if not to_process:
+        print(f"\nTodos los proyectos del grupo {ID_GROUP} ya estaban 'merged'. Nada que hacer.")
+        return
     print(f"\n--- FASE 2: aceptando (aprobando + mergeando) {len(to_process)} proyecto(s) ---")
     merge_errors = accept_group(to_process)
-
     execution_document["updated_at"] = now_iso()
     commit = create_commit(
         DATOS_ORQUESTADOR_PROJECT_ID,
@@ -486,10 +458,8 @@ def main():
     )
     if commit is None:
         fail(f"No se pudo actualizar '{campaign_path}' en datos_orquestador tras aceptar los merges")
-
     if mr_info.get("iid"):
         create_mr_note(mr_info["project_id"], mr_info["iid"], build_success_comment(GIR_ID, ID_GROUP, to_process))
-
     if merge_errors:
         log_block(f"Grupo {ID_GROUP}: algunos merges fallaron pese a la validacion previa", merge_errors)
         fail(
@@ -497,7 +467,6 @@ def main():
             f"Los demas ({len(to_process) - len(merge_errors)}) se aceptaron correctamente "
             "y ya quedaron guardados. Revisa los fallidos y vuelve a correr este job."
         )
-
     log_block(f"Grupo {ID_GROUP} aceptado completamente", [
         f"GIR_ID: {GIR_ID}",
         f"Proyectos mergeados: {len(to_process)}",
