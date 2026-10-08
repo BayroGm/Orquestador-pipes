@@ -106,6 +106,12 @@ stages:
     - python3 --version
     - git --version
     - python3 scripts/ejecucion_ambientes_prev.py
+  artifacts:
+    name: "pipelines-ejecutados-{job_name}-$CI_PIPELINE_ID"
+    paths:
+      - pipelines_ejecutados.json
+    when: always
+    expire_in: 30 days
 
 rerun-pendings:
   stage: run
