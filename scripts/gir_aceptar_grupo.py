@@ -19,9 +19,17 @@ realmente listos. Es un proceso de dos fases:
          es "success" -> error.
       c) Verifica si GitLab considera el MR mergeable ahora mismo,
          usando detailed_merge_status (o merge_status como fallback).
-         Si no es mergeable (conflictos, aprobaciones pendientes,
-         etc.) -> error.
-    Si CUALQUIER proyecto del grupo tiene error:
+         Si no es mergeable (conflictos, discusiones sin resolver,
+         etc.) -> error. EXCEPCION: si el UNICO motivo es
+         detailed_merge_status == "not_approved" (todavia nadie dio
+         la aprobacion requerida), esto NO se considera error aqui --
+         es justo lo que la Fase 2 va a resolver aprobando el MR. Si
+         tras aprobar sigue habiendo otro bloqueo real (por ejemplo
+         conflictos), el intento de merge en Fase 2 fallara y quedara
+         reportado en "merge_errors" sin afectar a los demas
+         proyectos del grupo.
+    Si CUALQUIER proyecto del grupo tiene error (de los que SI son
+    bloqueantes, distintos de "not_approved"):
       -> se imprime en consola la lista COMPLETA de proyectos con
          problema (uno por uno, con el motivo exacto).
       -> el job termina con exit(1).
@@ -31,7 +39,8 @@ realmente listos. Es un proceso de dos fases:
          ejemplo re-disparando su pipeline GIR manualmente) y luego
          volver a correr este mismo job (o volver a correr
          "comenzar-aceptacion-merges" para regenerar todos los grupos).
-  FASE 2 - ACEPTAR (solo si la Fase 1 no encontro ningun error):
+  FASE 2 - ACEPTAR (solo si la Fase 1 no encontro ningun error
+    bloqueante distinto de "not_approved"):
     Por cada proyecto validado:
       - Aprueba el MR usando ACCESS_TOKENGV (token de un usuario que
         pertenece al grupo "Gestion Versiones", ya que el MR requiere
@@ -40,14 +49,16 @@ realmente listos. Es un proceso de dos fases:
         aprobaciones, esto se ignora sin detener el proceso).
       - Mergea el MR (should_remove_source_branch=false, para no
         borrar la rama golden-image-refresh -- la siguiente campaña
-        la recrea de cualquier forma).
+        la recrea de cualquier forma). Si el merge falla (por ejemplo
+        por un conflicto real que no tiene que ver con la aprobacion),
+        se reporta como error de este proyecto sin detener los demas.
       - Marca el proyecto como "merged" y guarda la referencia del MR
         y, si es posible, el pipeline resultante en la rama principal.
     Se hace commit de TODO el grupo en un solo commit a
     datos_orquestador, y se publica un comentario de resumen en el MR
     de campaña.
-    Si durante la Fase 2 algun merge individual falla pese a haber
-    pasado la validacion (condicion de carrera improbable), se
+    Si durante la Fase 2 algun merge individual falla (ya sea por una
+    condicion de carrera o por un bloqueo real tipo conflicto), se
     continua con los demas proyectos del grupo, se guarda el avance
     parcial, y al final se reporta el error y se sale con exit(1).
 Solo libreria estandar.
@@ -78,6 +89,11 @@ GIT_SSL_NO_VERIFY = os.getenv("GIT_SSL_NO_VERIFY", "false").strip().lower() in (
 SSL_CONTEXT = ssl._create_unverified_context() if GIT_SSL_NO_VERIFY else None
 REQUIRED_PIPELINE_STATUS = "success"
 MERGEABLE_DETAILED_STATUS = "mergeable"
+# Estado que indica "todavia falta la aprobacion requerida" -- NO se
+# trata como bloqueante aqui, porque la Fase 2 de este mismo job va a
+# aprobar el MR. Si tras aprobar sigue sin poder mergearse (conflicto,
+# etc.), eso se detecta en el intento real de merge, no aqui.
+NOT_APPROVED_DETAILED_STATUS = "not_approved"
 MERGEABLE_LEGACY_STATUS = "can_be_merged"
 
 
@@ -269,17 +285,22 @@ def get_mr_root_pipeline_status(project_id, mr):
     return None, None, None
 
 
-def is_mergeable(mr):
+def is_mergeable_or_pending_approval(mr):
     """
     GitLab expone dos campos relacionados en el objeto del MR:
       - detailed_merge_status (desde GitLab 15.6): valores granulares
         como "mergeable", "ci_must_pass", "not_approved", "conflict", etc.
       - merge_status (legado): "can_be_merged", "cannot_be_merged", etc.
     Se prioriza detailed_merge_status si esta presente.
+    Se considera "pasa la validacion" tanto si ya es "mergeable" como
+    si el motivo es EXACTAMENTE "not_approved" (todavia no se ha dado
+    la aprobacion requerida) -- ese es justo el caso que esta Fase 2
+    va a resolver al aprobar el MR. Cualquier otro motivo (conflicto,
+    discusiones sin resolver, pipeline en curso, etc.) SI bloquea.
     """
     detailed = mr.get("detailed_merge_status")
     if detailed:
-        return detailed == MERGEABLE_DETAILED_STATUS
+        return detailed in (MERGEABLE_DETAILED_STATUS, NOT_APPROVED_DETAILED_STATUS)
     return mr.get("merge_status") == MERGEABLE_LEGACY_STATUS
 
 
@@ -294,7 +315,8 @@ def validate_group(group):
     """
     Regresa (to_process, errors):
       to_process: lista de (project_entry, mr) listos para aceptar.
-      errors: lista de strings, uno por cada proyecto con problema.
+      errors: lista de strings, uno por cada proyecto con problema
+        BLOQUEANTE real (distinto de "falta aprobacion").
     No modifica ningun project_entry.
     """
     to_process = []
@@ -323,13 +345,17 @@ def validate_group(group):
                 f"(se requiere '{REQUIRED_PIPELINE_STATUS}'). {pipeline_url or ''}"
             )
             continue
-        if not is_mergeable(mr):
+        if not is_mergeable_or_pending_approval(mr):
             errors.append(
                 f"project_id={project_id} ({project_name}): MR !{mr_iid} no es mergeable "
                 f"actualmente (estado='{get_mergeability_label(mr)}')"
             )
             continue
-        print(f"  [{project_id}] MR !{mr_iid}: pipeline root OK ({pipeline_status}), mergeable OK")
+        label = get_mergeability_label(mr)
+        if label == NOT_APPROVED_DETAILED_STATUS:
+            print(f"  [{project_id}] MR !{mr_iid}: pipeline root OK ({pipeline_status}), pendiente de aprobacion -> se aprobara en Fase 2")
+        else:
+            print(f"  [{project_id}] MR !{mr_iid}: pipeline root OK ({pipeline_status}), mergeable OK")
         to_process.append((project_entry, mr))
     return to_process, errors
 
@@ -340,7 +366,8 @@ def validate_group(group):
 def accept_group(to_process):
     """
     Regresa merge_errors: lista de strings con los proyectos donde el
-    merge fallo pese a haber pasado la validacion (caso raro).
+    merge fallo (ya sea por una condicion de carrera, o porque tras
+    aprobar seguia habiendo otro bloqueo real, p.ej. conflicto).
     Modifica los project_entry en sitio (status, merge_request, main_pipeline).
     """
     merge_errors = []
@@ -350,7 +377,7 @@ def accept_group(to_process):
         approve_merge_request(project_id, mr_iid)
         merged_mr = merge_merge_request(project_id, mr_iid)
         if merged_mr is None:
-            merge_errors.append(f"project_id={project_id}: fallo el merge de !{mr_iid} pese a la validacion previa")
+            merge_errors.append(f"project_id={project_id}: fallo el merge de !{mr_iid} tras aprobar (revisar conflictos u otros checks)")
             project_entry["error"] = f"Fallo el merge de !{mr_iid} durante la fase de aceptacion"
             continue
         print(f"  [{project_id}] MR !{mr_iid} mergeado correctamente")
