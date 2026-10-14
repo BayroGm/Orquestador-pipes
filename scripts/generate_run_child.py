@@ -305,7 +305,7 @@ def _build_proyecto_jobs(proyecto, sala, pendientes_file):
   stage: {stage_name}
   needs:
     - job: launch-pipeline
-      artifacts: false
+      artifacts: true
   image:
     name: {IMAGE}
   when: on_success
@@ -360,6 +360,18 @@ def _build_production_child(pendientes_file, reportes_dir_branch):
     all_job_names = sala_a_job_names + sala_b_job_names
     n_proyectos = len(all_job_names)
 
+    # IDs unicos de proyecto (Sala A + Sala B): launch-pipeline crea UN pipeline
+    # por proyecto; los jobs de deploy lo reutilizan y buscan su job ahi.
+    launch_ids = []
+    for proyecto in (
+        (proyectos_a if isinstance(proyectos_a, list) else [])
+        + (proyectos_b if isinstance(proyectos_b, list) else [])
+    ):
+        pid = str(proyecto.get("id", "")).strip()
+        if pid and pid not in launch_ids:
+            launch_ids.append(pid)
+    launch_ids_csv = ",".join(launch_ids)
+
     report_needs_blocks = "".join(f"    - job: {j}\n      optional: true\n" for j in all_job_names) if all_job_names else "    []"
 
     return f"""# Child pipeline de PRODUCCION generado dinamicamente
@@ -381,10 +393,22 @@ launch-pipeline:
   image:
     name: {IMAGE}
   when: manual
+  variables:
+    LAUNCH_PROJECT_IDS: "{launch_ids_csv}"
+    LAUNCHED_PIPELINES_FILE: "launched_pipelines.json"
+    GIT_SSL_NO_VERIFY: "true"
+    ENVIRONMENT: "produccion"
   script:
     - 'echo "Iniciando despliegue productivo para todas las salas..."'
     - 'echo "Proyectos Sala A: {len(sala_a_job_names)}"'
     - 'echo "Proyectos Sala B: {len(sala_b_job_names)}"'
+    - python3 --version
+    - python3 scripts/lanzar_pipelines_produccion.py
+  artifacts:
+    when: always
+    expire_in: 1 day
+    paths:
+      - launched_pipelines.json
 
 # ─────────────────────────────────────────
 # STAGE: proyectos-sala-a
