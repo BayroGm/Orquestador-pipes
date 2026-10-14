@@ -80,23 +80,6 @@ PROD_BRANCH = "main"
 # Utilidades generales
 # ─────────────────────────────────────────
 
-ORCH_ID_PROYECTOS = {
-    item.strip()
-    for item in os.getenv("ORCH_ID_PROYECTOS", "").split(",")
-    if item.strip()
-}
-
-
-def project_selected(project_id):
-    """
-    True si el proyecto esta en ORCH_ID_PROYECTOS (input JSON del pipeline).
-    Si la variable esta vacia no se filtra nada (comportamiento legacy).
-    """
-    if not ORCH_ID_PROYECTOS:
-        return True
-    return str(project_id).strip() in ORCH_ID_PROYECTOS
-
-
 def fail(message):
     print(f"ERROR: {message}")
     sys.exit(1)
@@ -723,7 +706,7 @@ def get_sala_projects(datos):
         print(f"WARN: datos['main']['{sala_key}'] no es una lista.")
         return []
 
-    return [p for p in projects if project_selected(p.get("id"))]
+    return projects
 
 
 # ─────────────────────────────────────────
@@ -746,7 +729,6 @@ def main():
     print(f"ENVIRONMENT        : {ENVIRONMENT}")
     print(f"CI_PIPELINE_ID     : {CI_PIPELINE_ID}")
     print(f"DEPLOY_JOB_PREFIX  : {DEPLOY_JOB_PREFIX}")
-    print(f"ORCH_ID_PROYECTOS  : {','.join(sorted(ORCH_ID_PROYECTOS)) or '(todos)'}")
     print(f"PROD_BRANCH        : {PROD_BRANCH}")
 
     clone_datos_orquestador()
@@ -755,20 +737,6 @@ def main():
     pendientes = load_pendientes()
 
     projects = get_sala_projects(datos)
-
-    if ORCH_ID_PROYECTOS:
-        main_section = datos.get("main", {}) if isinstance(datos.get("main"), dict) else {}
-        ids_en_datos = set()
-        for key in ("sala_a", "sala_b"):
-            for item in main_section.get(key, []) or []:
-                ids_en_datos.add(safe_string(item.get("id")))
-        faltantes = sorted(ORCH_ID_PROYECTOS - ids_en_datos)
-        if faltantes:
-            print(f"WARN: IDs de ORCH_INPUT que NO existen en main.sala_a/sala_b: {faltantes}")
-            print(f"      IDs disponibles ({len(ids_en_datos)}): {sorted(ids_en_datos)[:30]}")
-        if len(faltantes) == len(ORCH_ID_PROYECTOS):
-            fail("Ninguno de los id_proyectos existe en datos_ejecucion.json (main). "
-                 "No se ejecuto nada ni se modifico el repo de datos.")
 
     if not projects:
         print("")
