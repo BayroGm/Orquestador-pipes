@@ -6,8 +6,8 @@ Genera run-child.yml con los jobs:
   - report-creates          (manual, depende de run)
   - reports-status          (manual, depende de run)
 
-En rama dev:
-  - Si NO hay MR abierto con dev como source -> 4 jobs completos (igual que otras ramas)
+En ramas dev y qa:
+  - Si NO hay MR abierto con la rama como source -> 4 jobs completos (igual que otras ramas)
   - Si SI hay MR abierto con dev como source -> solo reports-status (automatico) y rerun-pendings (manual)
 
 En rama main:
@@ -314,7 +314,7 @@ def main():
     # ─────────────────────────────────────────
     # run-child.yml: comportamiento segun rama
     # ─────────────────────────────────────────
-    if CI_COMMIT_BRANCH == "dev":
+    if CI_COMMIT_BRANCH in ("dev", "qa"):
         mr_activo = has_open_mr(CI_PROJECT_ID, CI_COMMIT_BRANCH)
         print(f"MR activo   : {'SI' if mr_activo else 'NO'}")
 
