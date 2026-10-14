@@ -314,7 +314,7 @@ def main():
     # ─────────────────────────────────────────
     # run-child.yml: comportamiento segun rama
     # ─────────────────────────────────────────
-    if CI_COMMIT_BRANCH == "dev":
+    if CI_COMMIT_BRANCH in ("dev", "qa"):
         mr_activo = has_open_mr(CI_PROJECT_ID, CI_COMMIT_BRANCH)
         print(f"MR activo   : {'SI' if mr_activo else 'NO'}")
 
