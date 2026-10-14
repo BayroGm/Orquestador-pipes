@@ -1,6 +1,3 @@
-default: 
-  tags: ["qro"]
-
 stages:
   - build
   - run
@@ -13,10 +10,10 @@ variables:
     description: 'JSON de entrada (solo en dev; qa y main lo reciben por merge). Ejemplo: {"folio": "123456", "chg": "CHG0012345", "comentarios": "13/10/2026", "id_proyectos": [7146]}'
   GROUP_ID_SEARCH: "480"
   GROUP_VARIABLE_NAME: "CONFIG_CICD"
-
-  # Aplicaciones por grupo en la descripcion del MR
-  CHUNK_SIZE: "10"
   CONFIG_CICD_DIR: "config-cicds"
+
+  # Aplicaciones por grupo en la descripcion del MR (job create-merge)
+  CHUNK_SIZE: "10"
 
   DATA_PROJECT_ID: "7126"
   DATA_PROJECT_BRANCH: "main"
@@ -33,8 +30,6 @@ variables:
 # STAGE: build
 # ─────────────────────────────────────────
 
-
-
 validate-input:
   stage: build
   image:
@@ -46,6 +41,7 @@ validate-input:
   script:
     - python3 --version
     - python3 scripts/validar_input.py
+
 sync-config:
   stage: build
   image:
@@ -71,31 +67,40 @@ build:
       when: never
     - when: always
   script:
-    # - python3 --version
-    # - git --version
+    - python3 --version
+    - git --version
     # - python3 scripts/build_datos_ejecucion.py
     - python3 scripts/build_datos_por_ids.py
+    - mkdir -p datos_ejecucion
+    - cp _datos_orquestador_datos_ejecucion/datos_ejecucion/datos_ejecucion.json datos_ejecucion/datos_ejecucion.json
+  artifacts:
+    paths:
+      - datos_ejecucion/datos_ejecucion.json
+    expire_in: 1 hour
 
 generate-run-job:
   stage: build
-  when: manual
   image:
     name: quay.ocp.banorte.com/base/helm:git
   needs:
     - job: build
+      artifacts: true
     - job: validate-input
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       when: never
     - when: always
   script:
+    - test -f datos_ejecucion/datos_ejecucion.json
+    - python3 -m json.tool datos_ejecucion/datos_ejecucion.json > /dev/null
     - python3 scripts/generate_run_child.py
   artifacts:
     paths:
       - run-child.yml
       - production-child.yml
+      - sala-a-child.yml
+      - sala-b-child.yml
     expire_in: 1 hour
-
 # ─────────────────────────────────────────
 # STAGE: run
 # Lanza el child pipeline que contiene:
@@ -155,6 +160,7 @@ trigger-production:
 # Al terminar bien el pipeline de la rama, crea el MR a la siguiente:
 #   dev -> qa    qa -> main
 # El MR no se mergea solo: el merge habilita la siguiente rama.
+# En main nunca corre (regla when: never).
 # ─────────────────────────────────────────
 
 create-merge:
