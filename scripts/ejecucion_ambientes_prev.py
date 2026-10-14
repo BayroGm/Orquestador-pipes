@@ -584,8 +584,6 @@ def build_pending_entry(project_id,branch,pipeline_url,status,motivo):
 
 
 def ejecutar_prev_enviroments(data):
-    pendientes = []
-    pipelines_lanzados = []
     prev_enviroments = data.get("prev_enviroments", [])
 
     if not isinstance(prev_enviroments, list):
@@ -724,14 +722,6 @@ def ejecutar_prev_enviroments(data):
 
                     if pipeline_info["created"]:
                         pipelines_ejecutados += 1
-
-                        pipelines_lanzados.append({
-                            "project_id": project_id,
-                            "project_name": project_name,
-                            "branch": ft_branch,
-                            "pipeline_id": pipeline_info["pipeline_id"],
-                            "pipeline_url": pipeline_info["pipeline_url"]
-                        })
                     else:
                         pendientes.append(
                             build_pending_entry(
@@ -760,14 +750,6 @@ def ejecutar_prev_enviroments(data):
 
             if pipeline_info["created"]:
                 pipelines_ejecutados += 1
-
-                pipelines_lanzados.append({
-                    "project_id": project_id,
-                    "project_name": project_name,
-                    "branch": branch,
-                    "pipeline_id": pipeline_info["pipeline_id"],
-                    "pipeline_url": pipeline_info["pipeline_url"]
-                })
             else:
                 pendientes.append(
                     build_pending_entry(
@@ -812,39 +794,7 @@ def ejecutar_prev_enviroments(data):
     print(f"Pipelines ejecutados: {pipelines_ejecutados}")
     print(f"Pipelines pendientes: {len(pendientes)}")
 
-    return data, pendientes, pipelines_lanzados
-
-def save_mapa_ejecucion(pipelines_lanzados):
-
-    reportes_dir = os.path.join(
-    CLONE_DIR,
-    "pendientes",
-    TARGET_BRANCH
-    )
-
-    os.makedirs(reportes_dir, exist_ok=True)
-
-    file_path = os.path.join(
-        reportes_dir,
-        "mapa_ejecucion.json"
-    )
-
-    with open(
-        file_path,
-        "w",
-        encoding="utf-8"
-    ) as file:
-        json.dump(
-            {
-                "pipelines": pipelines_lanzados
-            },
-            file,
-            indent=2,
-            ensure_ascii=False
-        )
-
-    print(f"Mapa generado: {file_path}")
-
+    return data, pendientes
 
 def commit_and_push():
     print("")
@@ -870,12 +820,6 @@ def commit_and_push():
     files_to_add = [
         os.path.join(DATOS_EJECUCION_DIR, DATOS_EJECUCION_FILE),
         PENDIENTES_FILE
-    ]
-
-    files_to_add = [
-    os.path.join(DATOS_EJECUCION_DIR, DATOS_EJECUCION_FILE),
-    PENDIENTES_FILE,
-    f"pendientes/{TARGET_BRANCH}/mapa_ejecucion.json"
     ]
 
     run_command(
@@ -944,17 +888,12 @@ def main():
 
     data = load_datos_ejecucion()
 
-    data, pendientes, pipelines_lanzados = ejecutar_prev_enviroments(data)
-    print("")
-    print("====================================")
-    print("Pipelines lanzados")
-    print("====================================")
-    print(json.dumps(pipelines_lanzados, indent=2))
+    data, pendientes = ejecutar_prev_enviroments(data)
 
     save_datos_ejecucion(data)
 
     save_ejecuciones_pendientes(pendientes)
-    save_mapa_ejecucion(pipelines_lanzados)
+
     commit_and_push()
 
 
