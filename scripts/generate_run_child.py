@@ -25,6 +25,8 @@ import urllib.request
 import urllib.error
 import re
 
+from validar_input import parse_input
+
 # --- (El resto de las variables de entorno y funciones iniciales permanecen igual) ---
 
 CI_COMMIT_BRANCH = os.getenv("CI_COMMIT_BRANCH", "").strip()
@@ -48,6 +50,8 @@ OUTPUT_FILE = "run-child.yml"
 PRODUCTION_CHILD_FILE = "production-child.yml"
 # Archivos placeholder requeridos como artefactos (ya no se usan como child pipelines)
 SALA_CHILD_FILES = {"A": "sala-a-child.yml", "B": "sala-b-child.yml"}
+# IDs de proyecto (CSV) tomados del input JSON (ORCH_INPUT). Se llena en main().
+ORCH_ID_PROYECTOS = ""
 
 
 def fail(message):
@@ -222,6 +226,28 @@ def _load_datos_ejecucion():
     if not isinstance(sala_b, list):
         fail("main.sala_b debe ser una lista")
 
+    # Filtro por ORCH_INPUT (id_proyectos): solo se generan jobs de deploy
+    # para esos proyectos. La separacion Sala A / Sala B no cambia.
+    if ORCH_ID_PROYECTOS:
+        ids_pedidos = {i.strip() for i in ORCH_ID_PROYECTOS.split(",") if i.strip()}
+        sala_a = [p for p in sala_a if str(p.get("id", "")).strip() in ids_pedidos]
+        sala_b = [p for p in sala_b if str(p.get("id", "")).strip() in ids_pedidos]
+        main_section["sala_a"] = sala_a
+        main_section["sala_b"] = sala_b
+
+        ids_en_salas = {
+            str(p.get("id", "")).strip() for p in sala_a + sala_b
+        }
+        faltantes = sorted(ids_pedidos - ids_en_salas)
+        print(f"Filtro id_proyectos activo: {sorted(ids_pedidos)}")
+        if faltantes:
+            print(f"WARN: IDs de ORCH_INPUT que NO existen en main.sala_a/sala_b: {faltantes}")
+        if not ids_en_salas:
+            fail(
+                "Ninguno de los id_proyectos existe en main.sala_a/sala_b de "
+                "datos_ejecucion.json. No se genera production-child.yml."
+            )
+
     print(f"Proyectos Sala A: {len(sala_a)}")
     print(f"Proyectos Sala B: {len(sala_b)}")
 
@@ -381,6 +407,7 @@ reports-status-prod:
   when: manual
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
@@ -396,6 +423,10 @@ def main():
     if not CI_COMMIT_BRANCH:
         fail("CI_COMMIT_BRANCH esta vacio")
 
+    global ORCH_ID_PROYECTOS
+    ids = parse_input()
+    ORCH_ID_PROYECTOS = ",".join(str(i) for i in ids)
+
     job_name = f"run-{CI_COMMIT_BRANCH}-environment"
 
     print("====================================")
@@ -404,6 +435,7 @@ def main():
     print(f"Rama        : {CI_COMMIT_BRANCH}")
     print(f"Nombre job  : {job_name}")
     print(f"Archivo     : {OUTPUT_FILE}")
+    print(f"Proyectos   : {len(ids)} -> {ORCH_ID_PROYECTOS}")
 
     # Ruta del archivo de pendientes especifica para esta rama
     pendientes_file = f"{PENDIENTES_DIR}/{CI_COMMIT_BRANCH}/ejecuciones_pendientes.json"
