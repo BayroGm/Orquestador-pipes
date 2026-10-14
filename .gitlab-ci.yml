@@ -4,14 +4,18 @@ default:
 stages:
   - build
   - run
+  - merge
 
 
 variables:
   ORCH_INPUT:
-    value: '{"id_proyectos": []}'
-    description: 'JSON de entrada con los IDs de proyecto GitLab. Ejemplo: {"id_proyectos": [1234, 4567, 7890]}'
+    value: '{"folio": "", "chg": "", "comentarios": "", "id_proyectos": []}'
+    description: 'JSON de entrada (solo en dev; qa y main lo reciben por merge). Ejemplo: {"folio": "123456", "chg": "CHG0012345", "comentarios": "13/10/2026", "id_proyectos": [7146]}'
   GROUP_ID_SEARCH: "480"
   GROUP_VARIABLE_NAME: "CONFIG_CICD"
+
+  # Aplicaciones por grupo en la descripcion del MR
+  CHUNK_SIZE: "10"
   CONFIG_CICD_DIR: "config-cicds"
 
   DATA_PROJECT_ID: "7126"
@@ -145,3 +149,26 @@ trigger-production:
       - artifact: production-child.yml
         job: generate-run-job
     strategy: depend
+
+# ─────────────────────────────────────────
+# STAGE: merge
+# Al terminar bien el pipeline de la rama, crea el MR a la siguiente:
+#   dev -> qa    qa -> main
+# El MR no se mergea solo: el merge habilita la siguiente rama.
+# ─────────────────────────────────────────
+
+create-merge:
+  stage: merge
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
+  needs:
+    - job: trigger-run-environment
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "qa"'
+      when: on_success
+    - when: never
+  script:
+    - python3 --version
+    - python3 scripts/crear_merge_request.py
