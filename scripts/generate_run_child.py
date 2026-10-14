@@ -308,7 +308,7 @@ def _build_proyecto_jobs(proyecto, sala, pendientes_file):
       artifacts: true
   image:
     name: {IMAGE}
-  when: on_success
+  when: manual
   allow_failure: true # Permitir que fallos individuales no detengan toda la sala
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
@@ -392,7 +392,7 @@ launch-pipeline:
   stage: launch
   image:
     name: {IMAGE}
-  when: manual
+  when: on_success
   variables:
     LAUNCH_PROJECT_IDS: "{launch_ids_csv}"
     LAUNCHED_PIPELINES_FILE: "launched_pipelines.json"
