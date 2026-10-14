@@ -9,9 +9,10 @@ bien, deja listo el paso a la siguiente rama:
 
 Pasos:
   1. Valida el input (folio, chg, comentarios, id_proyectos).
-  2. Escribe/actualiza orch_input.json en la rama actual (commit con [skip ci]).
-     Ese archivo es el que viaja por el merge hasta main y garantiza que el MR
-     siempre tenga cambios. En qa/main el pipeline lee el input de ese archivo.
+  2. Solo en dev: escribe/actualiza orch_input.json (commit con [skip ci]).
+     Ese archivo viaja por los merges hasta main y garantiza que el MR dev -> qa
+     siempre tenga cambios. En qa y main el pipeline lee el input de ese archivo
+     y NO se reescribe (si qa lo modificara chocaria con el siguiente merge de dev).
   3. Crea el MR rama -> siguiente rama (o actualiza el que ya este abierto):
        titulo      : F-{folio}- QSAI | -Masivo {chg}
        descripcion : comentarios, aplicaciones agrupadas en bloques de CHUNK_SIZE
@@ -52,6 +53,9 @@ INPUT_FILE = os.getenv("ORCH_INPUT_FILE", "orch_input.json").strip() or "orch_in
 
 # Flujo de promocion: rama actual -> rama destino del MR
 NEXT_BRANCH = {"dev": "qa", "qa": "main"}
+
+# Unica rama donde se escribe orch_input.json (donde se captura el input)
+INPUT_ORIGIN_BRANCH = "dev"
 
 NOMBRE_KEYS = ("nombre", "name", "contacto", "nombre_completo")
 TELEFONO_KEYS = ("telefono", "tel", "celular", "movil", "phone")
@@ -254,6 +258,19 @@ def find_open_mr(source, target):
     return None
 
 
+def has_changes(source, target):
+    """True si source tiene commits o diferencias que target no tiene."""
+    result = api(
+        "GET",
+        f"projects/{project_ref(CI_PROJECT_ID)}/repository/compare",
+        params={"from": target, "to": source},
+        allow_error=True,
+    )
+    if isinstance(result, dict) and not result.get("_error"):
+        return bool(result.get("commits") or result.get("diffs"))
+    return True
+
+
 def main():
     if not ACCESS_TOKEN:
         fail("Falta ACCESS_TOKEN")
@@ -291,9 +308,16 @@ def main():
 
     description = build_description(data)
 
-    write_input_file(CI_COMMIT_BRANCH, data)
+    if CI_COMMIT_BRANCH == INPUT_ORIGIN_BRANCH:
+        write_input_file(CI_COMMIT_BRANCH, data)
+    else:
+        print(f"{INPUT_FILE} se conserva tal como llego por merge (no se reescribe en {CI_COMMIT_BRANCH})")
 
     existing = find_open_mr(CI_COMMIT_BRANCH, target)
+
+    if not existing and not has_changes(CI_COMMIT_BRANCH, target):
+        print(f"{CI_COMMIT_BRANCH} no tiene cambios respecto a {target}. No hay nada que mergear.")
+        return
 
     if existing:
         iid = existing.get("iid")
