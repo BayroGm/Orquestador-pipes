@@ -13,6 +13,7 @@ from datetime import datetime
 
 
 ACCESS_TOKEN = os.getenv("ACCESS_TOKEN", "").strip()
+REPORTES_DIR = os.getenv("REPORTES_DIR", "reportes").strip()
 CI_API_V4_URL = os.getenv("CI_API_V4_URL", "").strip().rstrip("/")
 
 GROUP_ID_SEARCH = os.getenv("GROUP_ID_SEARCH", "").strip()
@@ -41,6 +42,23 @@ SKIP_CI_COMMIT_MESSAGE = os.getenv(
 # Inyectado desde el child pipeline generado dinamicamente.
 # Si esta vacio ejecuta todos los releases (comportamiento legacy).
 TARGET_BRANCH = os.getenv("TARGET_BRANCH", "").strip().lower()
+
+
+ORCH_ID_PROYECTOS = {
+    item.strip()
+    for item in os.getenv("ORCH_ID_PROYECTOS", "").split(",")
+    if item.strip()
+}
+
+
+def project_selected(project_id):
+    """
+    True si el proyecto esta en ORCH_ID_PROYECTOS (input JSON del pipeline).
+    Si la variable esta vacia no se filtra nada (comportamiento legacy).
+    """
+    if not ORCH_ID_PROYECTOS:
+        return True
+    return str(project_id).strip() in ORCH_ID_PROYECTOS
 
 
 def fail(message):
@@ -596,6 +614,22 @@ def ejecutar_prev_enviroments(data):
     if not isinstance(prev_enviroments, list):
         fail("La propiedad prev_enviroments no es una lista")
 
+    # Validar que los IDs pedidos en ORCH_INPUT existan en datos_ejecucion.json
+    if ORCH_ID_PROYECTOS:
+        ids_en_datos = {safe_string(p.get("id")) for p in prev_enviroments}
+        faltantes = sorted(ORCH_ID_PROYECTOS - ids_en_datos)
+        if faltantes:
+            print("")
+            print(f"WARN: IDs de ORCH_INPUT que NO existen en prev_enviroments: {faltantes}")
+            print(f"      IDs disponibles en datos_ejecucion.json ({len(ids_en_datos)}): "
+                  f"{sorted(ids_en_datos)[:30]}")
+            print("      Posibles causas: el proyecto no tiene CONFIG_CICD, "
+                  "datos_ejecucion.json esta desactualizado (job build), "
+                  "o el entry no trae el campo 'id'.")
+        if len(faltantes) == len(ORCH_ID_PROYECTOS):
+            fail("Ninguno de los id_proyectos existe en datos_ejecucion.json. "
+                 "No se ejecuto nada ni se modifico el repo de datos.")
+
     proyectos_procesados = 0
     releases_procesados = 0
     pipelines_ejecutados = 0
@@ -607,6 +641,9 @@ def ejecutar_prev_enviroments(data):
         project_id = safe_string(project_item.get("id"))
         project_name = safe_string(project_item.get("name"))
         project_path = safe_string(project_item.get("path"))
+
+        if not project_selected(project_id):
+            continue
 
         releases = project_item.get("releases", [])
 
@@ -941,6 +978,7 @@ def main():
     print(f"DATOS_EJECUCION_FILE={DATOS_EJECUCION_FILE}")
     print(f"PENDIENTES_FILE={PENDIENTES_FILE}")
     print(f"TARGET_BRANCH={TARGET_BRANCH or '(todos)'}")
+    print(f"ORCH_ID_PROYECTOS={','.join(sorted(ORCH_ID_PROYECTOS)) or '(todos)'}")
 
     clone_datos_orquestador()
 

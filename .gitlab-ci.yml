@@ -1,6 +1,7 @@
 stages:
   - build
   - run
+  - merge
 
 
 variables:
@@ -10,6 +11,9 @@ variables:
   GROUP_ID_SEARCH: "480"
   GROUP_VARIABLE_NAME: "CONFIG_CICD"
   CONFIG_CICD_DIR: "config-cicds"
+
+  # Aplicaciones por grupo en la descripcion del MR (job create-merge)
+  CHUNK_SIZE: "10"
 
   DATA_PROJECT_ID: "7126"
   DATA_PROJECT_BRANCH: "main"
@@ -114,7 +118,7 @@ trigger-run-environment:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       when: never
-    - if: '$CI_COMMIT_BRANCH == "dev"'
+    - if: '$CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "qa"'
       when: always
     - if: '$CI_COMMIT_BRANCH == "main"'
       when: never
@@ -150,3 +154,27 @@ trigger-production:
       - artifact: production-child.yml
         job: generate-run-job
     strategy: depend
+
+# ─────────────────────────────────────────
+# STAGE: merge
+# Al terminar bien el pipeline de la rama, crea el MR a la siguiente:
+#   dev -> qa    qa -> main
+# El MR no se mergea solo: el merge habilita la siguiente rama.
+# En main nunca corre (regla when: never).
+# ─────────────────────────────────────────
+
+create-merge:
+  stage: merge
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
+  needs:
+    - job: trigger-run-environment
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "qa"'
+      when: on_success
+    - when: never
+  script:
+    - python3 --version
+    - python3 scripts/crear_merge_request.py

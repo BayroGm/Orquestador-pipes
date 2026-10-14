@@ -6,9 +6,9 @@ Genera run-child.yml con los jobs:
   - report-creates          (manual, depende de run)
   - reports-status          (manual, depende de run)
 
-En rama dev:
-  - Si NO hay MR abierto con dev como source -> 4 jobs completos (igual que otras ramas)
-  - Si SI hay MR abierto con dev como source -> solo reports-status (automatico) y rerun-pendings (manual)
+En ramas dev y qa:
+  - Si NO hay MR abierto con la rama como source -> 4 jobs completos (igual que otras ramas)
+  - Si SI hay MR abierto con la rama como source -> solo reports-status (automatico) y rerun-pendings (manual)
 
 En rama main:
   - Genera adicionalmente el child pipeline de produccion (production-child.yml)
@@ -101,6 +101,7 @@ stages:
   variables:
     GROUP_ID_SEARCH: "{GROUP_ID_SEARCH}"
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
@@ -127,6 +128,7 @@ rerun-pendings:
   when: manual
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
@@ -150,6 +152,7 @@ report-creates:
   when: manual
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
@@ -169,6 +172,7 @@ reports-status:
   when: manual
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
@@ -512,7 +516,7 @@ def main():
     # ─────────────────────────────────────────
     # run-child.yml: comportamiento segun rama
     # ─────────────────────────────────────────
-    if CI_COMMIT_BRANCH == "dev":
+    if CI_COMMIT_BRANCH in ("dev", "qa"):
         mr_activo = has_open_mr(CI_PROJECT_ID, CI_COMMIT_BRANCH)
         print(f"MR activo   : {'SI' if mr_activo else 'NO'}")
 
@@ -537,6 +541,7 @@ reports-status:
   when: on_success
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
@@ -561,6 +566,7 @@ rerun-pendings:
   when: manual
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
     DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
