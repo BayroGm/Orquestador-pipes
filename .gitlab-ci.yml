@@ -5,8 +5,8 @@ stages:
 
 variables:
   ORCH_INPUT:
-    value: '{"id_proyectos": []}'
-    description: 'JSON de entrada con los IDs de proyecto GitLab. Ejemplo: {"id_proyectos": [1234, 4567, 7890]}'
+    value: '{"folio": "", "chg": "", "comentarios": "", "id_proyectos": []}'
+    description: 'JSON de entrada (solo en dev; qa y main lo reciben por merge). Ejemplo: {"folio": "123456", "chg": "CHG0012345", "comentarios": "13/10/2026", "id_proyectos": [7146]}'
   GROUP_ID_SEARCH: "480"
   GROUP_VARIABLE_NAME: "CONFIG_CICD"
   CONFIG_CICD_DIR: "config-cicds"
