@@ -6,9 +6,9 @@ Genera run-child.yml con los jobs:
   - report-creates          (manual, depende de run)
   - reports-status          (manual, depende de run)
 
-En ramas dev y qa:
-  - Si NO hay MR abierto con la rama como source -> 4 jobs completos (igual que otras ramas)
-  - Si SI hay MR abierto con la rama como source -> solo reports-status (automatico) y rerun-pendings (manual)
+En rama dev:
+  - Si NO hay MR abierto con dev como source -> 4 jobs completos (igual que otras ramas)
+  - Si SI hay MR abierto con dev como source -> solo reports-status (automatico) y rerun-pendings (manual)
 
 En rama main:
   - Genera adicionalmente el child pipeline de produccion (production-child.yml)
