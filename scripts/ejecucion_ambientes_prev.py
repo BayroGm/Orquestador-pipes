@@ -13,6 +13,7 @@ from datetime import datetime
 
 
 ACCESS_TOKEN = os.getenv("ACCESS_TOKEN", "").strip()
+REPORTES_DIR = os.getenv("REPORTES_DIR", "reportes").strip()
 CI_API_V4_URL = os.getenv("CI_API_V4_URL", "").strip().rstrip("/")
 
 GROUP_ID_SEARCH = os.getenv("GROUP_ID_SEARCH", "").strip()
@@ -41,6 +42,23 @@ SKIP_CI_COMMIT_MESSAGE = os.getenv(
 # Inyectado desde el child pipeline generado dinamicamente.
 # Si esta vacio ejecuta todos los releases (comportamiento legacy).
 TARGET_BRANCH = os.getenv("TARGET_BRANCH", "").strip().lower()
+
+
+ORCH_ID_PROYECTOS = {
+    item.strip()
+    for item in os.getenv("ORCH_ID_PROYECTOS", "").split(",")
+    if item.strip()
+}
+
+
+def project_selected(project_id):
+    """
+    True si el proyecto esta en ORCH_ID_PROYECTOS (input JSON del pipeline).
+    Si la variable esta vacia no se filtra nada (comportamiento legacy).
+    """
+    if not ORCH_ID_PROYECTOS:
+        return True
+    return str(project_id).strip() in ORCH_ID_PROYECTOS
 
 
 def fail(message):
@@ -566,10 +584,28 @@ def build_pending_entry(project_id,branch,pipeline_url,status,motivo):
 
 
 def ejecutar_prev_enviroments(data):
+    pendientes = []
+    pipelines_lanzados = []
     prev_enviroments = data.get("prev_enviroments", [])
 
     if not isinstance(prev_enviroments, list):
         fail("La propiedad prev_enviroments no es una lista")
+
+    # Validar que los IDs pedidos en ORCH_INPUT existan en datos_ejecucion.json
+    if ORCH_ID_PROYECTOS:
+        ids_en_datos = {safe_string(p.get("id")) for p in prev_enviroments}
+        faltantes = sorted(ORCH_ID_PROYECTOS - ids_en_datos)
+        if faltantes:
+            print("")
+            print(f"WARN: IDs de ORCH_INPUT que NO existen en prev_enviroments: {faltantes}")
+            print(f"      IDs disponibles en datos_ejecucion.json ({len(ids_en_datos)}): "
+                  f"{sorted(ids_en_datos)[:30]}")
+            print("      Posibles causas: el proyecto no tiene CONFIG_CICD, "
+                  "datos_ejecucion.json esta desactualizado (job build), "
+                  "o el entry no trae el campo 'id'.")
+        if len(faltantes) == len(ORCH_ID_PROYECTOS):
+            fail("Ninguno de los id_proyectos existe en datos_ejecucion.json. "
+                 "No se ejecuto nada ni se modifico el repo de datos.")
 
     proyectos_procesados = 0
     releases_procesados = 0
@@ -582,6 +618,9 @@ def ejecutar_prev_enviroments(data):
         project_id = safe_string(project_item.get("id"))
         project_name = safe_string(project_item.get("name"))
         project_path = safe_string(project_item.get("path"))
+
+        if not project_selected(project_id):
+            continue
 
         releases = project_item.get("releases", [])
 
@@ -685,6 +724,14 @@ def ejecutar_prev_enviroments(data):
 
                     if pipeline_info["created"]:
                         pipelines_ejecutados += 1
+
+                        pipelines_lanzados.append({
+                            "project_id": project_id,
+                            "project_name": project_name,
+                            "branch": ft_branch,
+                            "pipeline_id": pipeline_info["pipeline_id"],
+                            "pipeline_url": pipeline_info["pipeline_url"]
+                        })
                     else:
                         pendientes.append(
                             build_pending_entry(
@@ -713,6 +760,14 @@ def ejecutar_prev_enviroments(data):
 
             if pipeline_info["created"]:
                 pipelines_ejecutados += 1
+
+                pipelines_lanzados.append({
+                    "project_id": project_id,
+                    "project_name": project_name,
+                    "branch": branch,
+                    "pipeline_id": pipeline_info["pipeline_id"],
+                    "pipeline_url": pipeline_info["pipeline_url"]
+                })
             else:
                 pendientes.append(
                     build_pending_entry(
@@ -757,7 +812,39 @@ def ejecutar_prev_enviroments(data):
     print(f"Pipelines ejecutados: {pipelines_ejecutados}")
     print(f"Pipelines pendientes: {len(pendientes)}")
 
-    return data, pendientes
+    return data, pendientes, pipelines_lanzados
+
+def save_mapa_ejecucion(pipelines_lanzados):
+
+    reportes_dir = os.path.join(
+    CLONE_DIR,
+    "pendientes",
+    TARGET_BRANCH
+    )
+
+    os.makedirs(reportes_dir, exist_ok=True)
+
+    file_path = os.path.join(
+        reportes_dir,
+        "mapa_ejecucion.json"
+    )
+
+    with open(
+        file_path,
+        "w",
+        encoding="utf-8"
+    ) as file:
+        json.dump(
+            {
+                "pipelines": pipelines_lanzados
+            },
+            file,
+            indent=2,
+            ensure_ascii=False
+        )
+
+    print(f"Mapa generado: {file_path}")
+
 
 def commit_and_push():
     print("")
@@ -783,6 +870,12 @@ def commit_and_push():
     files_to_add = [
         os.path.join(DATOS_EJECUCION_DIR, DATOS_EJECUCION_FILE),
         PENDIENTES_FILE
+    ]
+
+    files_to_add = [
+    os.path.join(DATOS_EJECUCION_DIR, DATOS_EJECUCION_FILE),
+    PENDIENTES_FILE,
+    f"pendientes/{TARGET_BRANCH}/mapa_ejecucion.json"
     ]
 
     run_command(
@@ -845,17 +938,23 @@ def main():
     print(f"DATOS_EJECUCION_FILE={DATOS_EJECUCION_FILE}")
     print(f"PENDIENTES_FILE={PENDIENTES_FILE}")
     print(f"TARGET_BRANCH={TARGET_BRANCH or '(todos)'}")
+    print(f"ORCH_ID_PROYECTOS={','.join(sorted(ORCH_ID_PROYECTOS)) or '(todos)'}")
 
     clone_datos_orquestador()
 
     data = load_datos_ejecucion()
 
-    data, pendientes = ejecutar_prev_enviroments(data)
+    data, pendientes, pipelines_lanzados = ejecutar_prev_enviroments(data)
+    print("")
+    print("====================================")
+    print("Pipelines lanzados")
+    print("====================================")
+    print(json.dumps(pipelines_lanzados, indent=2))
 
     save_datos_ejecucion(data)
 
     save_ejecuciones_pendientes(pendientes)
-
+    save_mapa_ejecucion(pipelines_lanzados)
     commit_and_push()
 
 
