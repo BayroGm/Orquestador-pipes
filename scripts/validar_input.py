@@ -1,21 +1,43 @@
 #!/usr/bin/env python3
 """
 validar_input.py
-Lee y valida el input JSON del orquestador, capturado al correr el pipeline
-en la variable ORCH_INPUT.
+Lee y valida el input JSON del orquestador (ORCH_INPUT).
 
 Formato esperado:
   {
-    "id_proyectos": [1234, 4567, 7890]
+    "folio": "123456",
+    "chg": "CHG0012345",
+    "comentarios": "13/10/2026",
+    "id_proyectos": [7146]
   }
 
+De donde se lee el input segun la rama:
+  - dev        : variable ORCH_INPUT capturada al correr el pipeline.
+  - qa / main  : archivo orch_input.json del repo. Ese archivo lo escribe el job
+                 create-merge en la rama anterior y llega por MR (dev -> qa -> main).
+                 En estas ramas ORCH_INPUT se ignora: el flujo exige el merge.
+  - otras ramas: variable ORCH_INPUT (folio y chg no son obligatorios).
+
 Uso:
-  python3 scripts/validar_input.py            # valida e imprime los IDs
-  from validar_input import parse_input       # usado por generate_run_child.py
+  python3 scripts/validar_input.py            # valida e imprime el input
+  from validar_input import parse_input       # lista de IDs (generate_run_child.py, etc.)
+  from validar_input import parse_input_full  # dict completo (crear_merge_request.py)
 """
 import json
 import os
+import re
 import sys
+
+
+INPUT_FILE = os.getenv("ORCH_INPUT_FILE", "orch_input.json").strip() or "orch_input.json"
+
+# Ramas que reciben el input por merge (archivo del repo)
+BRANCHES_POR_MERGE = ("qa", "main")
+# Ramas donde folio y chg son obligatorios (van en el titulo del MR)
+BRANCHES_CON_CAMBIO = ("dev", "qa", "main")
+
+FOLIO_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+CHG_RE = re.compile(r"^CHG\d+$")
 
 
 def fail(message):
@@ -23,19 +45,41 @@ def fail(message):
     sys.exit(1)
 
 
-def parse_input(raw=None):
+def current_branch():
+    return os.getenv("CI_COMMIT_BRANCH", "").strip()
+
+
+def read_raw():
+    """Devuelve el JSON crudo segun la rama (ORCH_INPUT o archivo orch_input.json)."""
+    branch = current_branch()
+
+    if branch in BRANCHES_POR_MERGE:
+        if not os.path.isfile(INPUT_FILE):
+            fail(
+                f"No existe {INPUT_FILE} en la rama {branch}. Esta rama solo se ejecuta "
+                "despues de un merge desde la rama anterior (dev -> qa -> main)."
+            )
+        with open(INPUT_FILE, "r", encoding="utf-8") as file:
+            print(f"Input tomado de {INPUT_FILE} (rama {branch}, recibido por merge)")
+            return file.read()
+
+    return os.getenv("ORCH_INPUT", "")
+
+
+def parse_input_full(raw=None):
     """
-    Retorna la lista de IDs de proyecto (int, sin duplicados, en orden).
+    Retorna dict normalizado:
+      {"folio": str, "chg": str, "comentarios": str, "id_proyectos": [int, ...]}
     Termina el proceso con error si el input no es valido.
     """
     if raw is None:
-        raw = os.getenv("ORCH_INPUT", "")
+        raw = read_raw()
     raw = (raw or "").strip()
 
     if not raw:
         fail(
-            "ORCH_INPUT esta vacio. Al correr el pipeline captura la variable "
-            'ORCH_INPUT con el JSON: {"id_proyectos": [1234, 4567]}'
+            "ORCH_INPUT esta vacio. Al correr el pipeline captura la variable ORCH_INPUT con el JSON: "
+            '{"folio": "123456", "chg": "CHG0012345", "comentarios": "13/10/2026", "id_proyectos": [1234, 4567]}'
         )
 
     try:
@@ -44,7 +88,21 @@ def parse_input(raw=None):
         fail(f"ORCH_INPUT no es JSON valido: {error}")
 
     if not isinstance(data, dict):
-        fail('ORCH_INPUT debe ser un objeto JSON: {"id_proyectos": [...]}')
+        fail('ORCH_INPUT debe ser un objeto JSON: {"folio": ..., "chg": ..., "comentarios": ..., "id_proyectos": [...]}')
+
+    folio = str(data.get("folio") or "").strip()
+    chg = str(data.get("chg") or "").strip().upper()
+    comentarios = str(data.get("comentarios") or "").strip()
+
+    if current_branch() in BRANCHES_CON_CAMBIO:
+        if not folio:
+            fail('Falta "folio" en ORCH_INPUT (ej: "123456")')
+        if not FOLIO_RE.match(folio):
+            fail(f'"folio" solo acepta letras, numeros, guion y guion bajo. Recibido: {folio!r}')
+        if not chg:
+            fail('Falta "chg" en ORCH_INPUT (ej: "CHG0012345")')
+        if not CHG_RE.match(chg):
+            fail(f'"chg" debe tener el formato CHG + numeros (ej: CHG0012345). Recibido: {chg!r}')
 
     ids_raw = data.get("id_proyectos")
 
@@ -70,16 +128,33 @@ def parse_input(raw=None):
     if invalid:
         fail(f'"id_proyectos" solo acepta IDs numericos de GitLab. Invalidos: {invalid}')
 
-    return list(dict.fromkeys(ids))
+    return {
+        "folio": folio,
+        "chg": chg,
+        "comentarios": comentarios,
+        "id_proyectos": list(dict.fromkeys(ids)),
+    }
+
+
+def parse_input(raw=None):
+    """
+    Retorna la lista de IDs de proyecto (int, sin duplicados, en orden).
+    Termina el proceso con error si el input no es valido.
+    """
+    return parse_input_full(raw)["id_proyectos"]
 
 
 def main():
-    ids = parse_input()
+    data = parse_input_full()
     print("====================================")
     print("Input validado")
     print("====================================")
-    print(f"Proyectos solicitados: {len(ids)}")
-    for project_id in ids:
+    print(f"Rama                 : {current_branch() or '(local)'}")
+    print(f"Folio                : {data['folio'] or '(sin folio)'}")
+    print(f"CHG                  : {data['chg'] or '(sin chg)'}")
+    print(f"Comentarios          : {data['comentarios'] or '(sin comentarios)'}")
+    print(f"Proyectos solicitados: {len(data['id_proyectos'])}")
+    for project_id in data["id_proyectos"]:
         print(f"  - {project_id}")
 
 
