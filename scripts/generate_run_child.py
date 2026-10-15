@@ -137,6 +137,31 @@ rerun-pendings:
 # STAGE: reports
 # ─────────────────────────────────────────
 
+export-pipelines:
+  stage: reports
+  image:
+    name: {IMAGE}
+  needs:
+    - job: {job_name}
+  when: on_success
+  allow_failure: true
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    TARGET_BRANCH: "{CI_COMMIT_BRANCH}"
+    GIT_SSL_NO_VERIFY: "true"
+  script:
+    - python3 --version
+    - python3 scripts/exportar_pipelines_json.py
+  artifacts:
+    name: "pipelines-creados-{job_name}-$CI_PIPELINE_ID"
+    paths:
+      - pipelines_creados.json
+    when: always
+    expire_in: 30 days
+
 report-creates:
   stage: reports
   image:
