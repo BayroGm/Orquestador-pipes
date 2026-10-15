@@ -42,6 +42,10 @@ realmente listos. Es un proceso de dos fases:
   FASE 2 - ACEPTAR (solo si la Fase 1 no encontro ningun error
     bloqueante distinto de "not_approved"):
     Por cada proyecto validado:
+      - PRIMERO revisa (approval_state) si el MR requiere la aprobacion
+        de la regla "ReleaseManager" y todavia esta pendiente. Si es
+        asi, aprueba con ACCESS_TOKEN_RM. Si no la requiere, o ya esta
+        aprobada, se omite este paso.
       - Aprueba el MR usando ACCESS_TOKENGV (token de un usuario que
         pertenece al grupo "Gestion Versiones", ya que el MR requiere
         1 aprobacion proveniente EXACTAMENTE de ese grupo de
@@ -79,6 +83,12 @@ ACCESS_TOKEN = os.getenv("ACCESS_TOKEN", "").strip()
 # EXCLUSIVAMENTE para aprobar el MR, ya que GitLab exige que la
 # aprobacion provenga de alguien de ese grupo de approvers.
 ACCESS_TOKENGV = os.getenv("ACCESS_TOKENGV", "").strip()
+# Token de un usuario con rol ReleaseManager: se usa SOLO cuando el MR
+# tiene una regla de aprobacion de ReleaseManager pendiente.
+ACCESS_TOKEN_RM = os.getenv("ACCESS_TOKEN_RM", "").strip()
+# Nombre (o fragmento) de la regla de aprobacion de ReleaseManager. La
+# comparacion ignora mayusculas, espacios, guiones y guiones bajos.
+RM_APPROVAL_RULE_NAME = os.getenv("RM_APPROVAL_RULE_NAME", "ReleaseManager").strip()
 CI_PROJECT_ID = os.getenv("CI_PROJECT_ID", "").strip()
 GIR_ID = os.getenv("GIR_ID", "").strip()
 ID_GROUP = os.getenv("ID_GROUP", "").strip()
@@ -243,6 +253,63 @@ def approve_merge_request(project_id, mr_iid):
         print(f"  [{project_id}] WARN: no se pudo aprobar MR !{mr_iid} (HTTP {status}): {body}. Se intenta el merge de todas formas")
 
 
+def normalize_rule_name(name):
+    return "".join(ch for ch in (name or "").lower() if ch.isalnum())
+
+
+def get_pending_release_manager_rules(project_id, mr_iid):
+    """
+    Consulta GET /merge_requests/:iid/approval_state y regresa las reglas de
+    aprobacion de ReleaseManager que SIGUEN pendientes (requieren al menos
+    1 aprobacion y todavia no estan aprobadas). Lista vacia si el MR no
+    tiene esa regla, ya esta aprobada, o no se pudo consultar.
+    """
+    encoded_project = urllib.parse.quote(str(project_id), safe="")
+    url = f"{CI_API_V4_URL}/projects/{encoded_project}/merge_requests/{mr_iid}/approval_state"
+    status, body = api_request("GET", url)
+    if status != 200 or not isinstance(body, dict):
+        print(f"  [{project_id}] WARN: no se pudo consultar approval_state de MR !{mr_iid} (HTTP {status}); se omite la aprobacion de ReleaseManager")
+        return []
+    target = normalize_rule_name(RM_APPROVAL_RULE_NAME)
+    pending = []
+    for rule in body.get("rules") or []:
+        if target not in normalize_rule_name(rule.get("name")):
+            continue
+        if (rule.get("approvals_required") or 0) <= 0:
+            continue
+        if rule.get("approved"):
+            continue
+        pending.append(rule)
+    return pending
+
+
+def approve_release_manager_if_needed(project_id, mr_iid):
+    """
+    Si el MR requiere aprobacion de ReleaseManager (y esta pendiente), la
+    aprueba con ACCESS_TOKEN_RM. Se ejecuta ANTES de la aprobacion de
+    Gestion Versiones y del merge. Best-effort: nunca detiene el proceso;
+    si falla, el intento de merge posterior reportara el bloqueo real.
+    """
+    pending = get_pending_release_manager_rules(project_id, mr_iid)
+    if not pending:
+        print(f"  [{project_id}] MR !{mr_iid}: no requiere aprobacion de ReleaseManager (o ya estaba aprobada)")
+        return
+    names = ", ".join(r.get("name", "?") for r in pending)
+    print(f"  [{project_id}] MR !{mr_iid}: requiere aprobacion de ReleaseManager ({names}) -> se aprueba con ACCESS_TOKEN_RM")
+    if not ACCESS_TOKEN_RM:
+        print(f"  [{project_id}] WARN: ACCESS_TOKEN_RM esta vacio; no se puede aprobar como ReleaseManager")
+        return
+    encoded_project = urllib.parse.quote(str(project_id), safe="")
+    url = f"{CI_API_V4_URL}/projects/{encoded_project}/merge_requests/{mr_iid}/approve"
+    status, body = api_request("POST", url, token=ACCESS_TOKEN_RM)
+    if status in (200, 201):
+        print(f"  [{project_id}] MR !{mr_iid} aprobado (ReleaseManager)")
+    elif status == 409:
+        print(f"  [{project_id}] MR !{mr_iid} ya estaba aprobado por ReleaseManager")
+    else:
+        print(f"  [{project_id}] WARN: no se pudo aprobar MR !{mr_iid} como ReleaseManager (HTTP {status}): {body}. Se continua con el flujo")
+
+
 def merge_merge_request(project_id, mr_iid):
     encoded_project = urllib.parse.quote(str(project_id), safe="")
     url = f"{CI_API_V4_URL}/projects/{encoded_project}/merge_requests/{mr_iid}/merge"
@@ -374,6 +441,7 @@ def accept_group(to_process):
     for project_entry, mr in to_process:
         project_id = project_entry["project_id"]
         mr_iid = mr["iid"]
+        approve_release_manager_if_needed(project_id, mr_iid)
         approve_merge_request(project_id, mr_iid)
         merged_mr = merge_merge_request(project_id, mr_iid)
         if merged_mr is None:
@@ -433,6 +501,8 @@ def main():
         fail("ACCESS_TOKEN esta vacio")
     if not ACCESS_TOKENGV:
         fail("ACCESS_TOKENGV esta vacio (se necesita para aprobar como Gestion Versiones)")
+    if not ACCESS_TOKEN_RM:
+        print("WARN: ACCESS_TOKEN_RM esta vacio; si algun MR requiere ReleaseManager no se podra aprobar")
     if not CI_PROJECT_ID:
         fail("CI_PROJECT_ID esta vacio")
     if not DATOS_ORQUESTADOR_PROJECT_ID:
