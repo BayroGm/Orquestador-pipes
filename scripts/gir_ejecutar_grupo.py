@@ -21,11 +21,8 @@ Que hace, por cada proyecto que pertenece a ese grupo:
        SI existe -> la BORRA y la vuelve a crear (arranque en frio,
                     tal como se pidio: cada corrida de este job deja
                     la rama limpia, sin importar lo que tuviera antes).
-  2. Dispara un pipeline nuevo en esa rama (siempre, ya que la rama se
-     acaba de recrear).
-  3. Marca el proyecto como "gir_running", incrementa attempt, y
-     limpia cualquier referencia vieja de merge_request/main_pipeline
-     (quedaron obsoletas porque la rama se recreo desde cero).
+  NO se dispara ningun pipeline en la rama: este job SOLO crea (o
+  borra y recrea) la rama en cada proyecto del grupo.
 
 IMPORTANTE sobre concurrencia: varios jobs "grupo-<id>" pueden
 generarse y programarse para correr al mismo tiempo (uno por grupo).
@@ -40,8 +37,8 @@ sobre el archivo sin importar cual de los dos procesos este corriendo.
 
 NOTA: si vuelves a correr "comenzar-ejecucion" despues de que algunos
 proyectos del grupo ya se hayan fusionado (merged), este job los va a
-re-procesar de todas formas (recrea su rama y dispara un pipeline
-nuevo), porque procesa TODOS los proyectos del grupo sin distinguir
+re-procesar de todas formas (recrea su rama), porque procesa TODOS los
+proyectos del grupo sin distinguir
 su status actual. Esto es intencional segun lo solicitado.
 
 Solo libreria estandar.
@@ -179,15 +176,6 @@ def create_branch(project_id, branch, ref):
     fail(f"Error creando rama '{branch}' (desde '{ref}') en proyecto {project_id}: HTTP {status} - {body}")
 
 
-def trigger_pipeline(project_id, ref):
-    encoded_project = urllib.parse.quote(str(project_id), safe="")
-    url = f"{CI_API_V4_URL}/projects/{encoded_project}/pipeline"
-    status, body = api_request("POST", url, payload={"ref": ref})
-    if status == 201:
-        return body
-    fail(f"Error disparando pipeline en proyecto {project_id}@{ref}: HTTP {status} - {body}")
-
-
 def create_mr_note(project_id, mr_iid, body_text):
     encoded_project = urllib.parse.quote(str(project_id), safe="")
     url = f"{CI_API_V4_URL}/projects/{encoded_project}/merge_requests/{mr_iid}/notes"
@@ -222,33 +210,18 @@ def process_project(project_entry):
 
     project_entry["gir_branch"]["created_by_campaign"] = True
 
-    pipeline = trigger_pipeline(project_id, branch_name)
-    print(f"  [{project_id}] pipeline disparado: {pipeline['id']} ({pipeline.get('web_url')})")
-
-    previous_attempt = project_entry["gir_pipeline"].get("attempt", 0)
-    project_entry["gir_pipeline"] = {
-        "pipeline_id": pipeline["id"],
-        "pipeline_url": pipeline.get("web_url"),
-        "status": pipeline.get("status"),
-        "attempt": previous_attempt + 1,
-    }
-    project_entry["merge_request"] = {
-        "iid": None, "reference": None, "url": None, "state": None, "merge_commit_sha": None,
-    }
-    project_entry["main_pipeline"] = {"pipeline_id": None, "pipeline_url": None, "status": None}
-    project_entry["status"] = "gir_running"
     project_entry["error"] = None
     project_entry["updated_at"] = now_iso()
 
 
 def build_group_comment(gir_id, id_group, group):
     lines = [
-        f"### Grupo `{id_group}` — pipelines GIR disparados ({gir_id})",
+        f"### Grupo `{id_group}` — ramas GIR creadas ({gir_id})",
         "",
     ]
     for project in group["projects"]:
-        pipeline_url = project["gir_pipeline"].get("pipeline_url") or "-"
-        lines.append(f"- `{project['project_id']}` {project['project_name']} -> [{pipeline_url}]({pipeline_url})")
+        branch_name = project["gir_branch"]["name"]
+        lines.append(f"- `{project['project_id']}` {project['project_name']} -> rama `{branch_name}`")
     return "\n".join(lines)
 
 
@@ -290,7 +263,7 @@ def main():
     commit = create_commit(
         DATOS_ORQUESTADOR_PROJECT_ID,
         DATOS_ORQUESTADOR_BRANCH,
-        f"chore(gir): disparar pipelines del grupo {ID_GROUP} ({GIR_ID})",
+        f"chore(gir): crear ramas del grupo {ID_GROUP} ({GIR_ID})",
         [{
             "action": "update",
             "file_path": campaign_path,
@@ -305,7 +278,7 @@ def main():
         comment = build_group_comment(GIR_ID, ID_GROUP, group)
         create_mr_note(mr_info["project_id"], mr_info["iid"], comment)
 
-    log_block(f"Grupo {ID_GROUP} disparado", [
+    log_block(f"Grupo {ID_GROUP} procesado", [
         f"GIR_ID: {GIR_ID}",
         f"Proyectos procesados: {len(group['projects'])}",
         f"Commit: {commit.get('id')}",
