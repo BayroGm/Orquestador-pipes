@@ -91,7 +91,7 @@ stages:
   stage: run
   image:
     name: {IMAGE}
-  when: on_success
+  when: manual
   variables:
     GROUP_ID_SEARCH: "{GROUP_ID_SEARCH}"
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
