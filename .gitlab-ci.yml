@@ -1,7 +1,12 @@
+default: 
+  tags: ["qro"]
+
+stages:
+  - wait-deploy
+  
 proyecto-a:
   stage: wait-deploy
   image: quay.ocp.banorte.com/base/helm:git
-
 
   script:
     - |
