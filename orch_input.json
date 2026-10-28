@@ -1,11 +1,11 @@
 {
-  "folio": "202036",
-  "chg": "CHG0963829",
-  "comentarios": "15/10/2026-f",
+  "folio": "123456",
+  "chg": "CHG0012345",
+  "comentarios": "13/10/2026",
   "id_proyectos": [
-    948
+    7146
   ],
-  "orquestador_pipeline_id": "551802",
+  "orquestador_pipeline_id": "563437",
   "origen_rama": "dev",
-  "fecha": "2026-10-16T03:55:26Z"
+  "fecha": "2026-10-28T23:25:50Z"
 }
