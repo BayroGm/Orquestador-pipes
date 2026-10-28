@@ -1,174 +1,56 @@
-default: 
-  tags: ["qro"]
+proyecto-a:
+  stage: wait-deploy
+  image: curlimages/curl:latest
 
-stages:
-  - build
-  - run
-  - merge
-
-
-variables:
-  ORCH_INPUT:
-    value: '{"folio": "", "chg": "", "comentarios": "", "id_proyectos": []}'
-    description: 'JSON de entrada (solo en dev; qa y main lo reciben por merge). Ejemplo: {"folio": "123456", "chg": "CHG0012345", "comentarios": "13/10/2026", "id_proyectos": [7146]}'
-  GROUP_ID_SEARCH: "480"
-  GROUP_VARIABLE_NAME: "CONFIG_CICD"
-
-  # Aplicaciones por grupo en la descripcion del MR
-  CHUNK_SIZE: "10"
-  CONFIG_CICD_DIR: "config-cicds"
-
-  DATA_PROJECT_ID: "7126"
-  DATA_PROJECT_BRANCH: "main"
-
-  DATOS_EJECUCION_DIR: "datos_ejecucion"
-  DATOS_EJECUCION_FILE: "datos_ejecucion.json"
-
-  GIT_USER_NAME: "GitLab CI Bot"
-  GIT_USER_EMAIL: "gitlab-ci@banorte.com"
-
-  GIT_SSL_NO_VERIFY: "true"
-
-# ─────────────────────────────────────────
-# STAGE: build
-# ─────────────────────────────────────────
-
-
-
-validate-input:
-  stage: build
-  image:
-    name: quay.ocp.banorte.com/base/helm:git
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: never
-    - when: always
   script:
-    - python3 --version
-    - python3 scripts/validar_input.py
-sync-config:
-  stage: build
-  image:
-    name: quay.ocp.banorte.com/base/helm:git
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: never
-    - when: always
-  script:
-    # - python3 --version
-    # - git --version
-    # - python3 scripts/find_leaf_projects.py
-    - echo "si"
+    - |
+      PROJECT_ID="7146"
+      PIPELINE_ID="563443"
+      JOB_NAME="deploy-dev1-gcp"
 
-build:
-  stage: build
-  image:
-    name: quay.ocp.banorte.com/base/helm:git
-  needs:
-    - job: sync-config
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: never
-    - when: always
-  script:
-    # - python3 --version
-    # - git --version
-    # - python3 scripts/build_datos_ejecucion.py
-    - python3 scripts/build_datos_por_ids.py
+      echo "Esperando el job ${JOB_NAME}..."
+      echo "Proyecto: ${PROJECT_ID}"
+      echo "Pipeline: ${PIPELINE_ID}"
 
-generate-run-job:
-  stage: build
-  when: manual
-  image:
-    name: quay.ocp.banorte.com/base/helm:git
-  needs:
-    - job: build
-    - job: validate-input
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: never
-    - when: always
-  script:
-    - python3 scripts/generate_run_child.py
-  artifacts:
-    paths:
-      - run-child.yml
-      - production-child.yml
-    expire_in: 1 hour
+      while true; do
 
-# ─────────────────────────────────────────
-# STAGE: run
-# Lanza el child pipeline que contiene:
-#   - run-{rama}-environment  (automatico/manual segun rama)
-#   - rerun-pendings          (manual)
-#   - report-creates          (manual)
-#   - reports-status          (manual)
-# ─────────────────────────────────────────
+        JOBS=$(curl --silent --fail \
+          --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
+          "${CI_API_V4_URL}/projects/${PROJECT_ID}/pipelines/${PIPELINE_ID}/jobs")
 
-trigger-run-environment:
-  stage: run
-  needs:
-    - job: generate-run-job
-      artifacts: true
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: never
-    - if: '$CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "qa"'
-      when: always
-    - if: '$CI_COMMIT_BRANCH == "main"'
-      when: never
-    - when: manual
-  trigger:
-    include:
-      - artifact: run-child.yml
-        job: generate-run-job
-    strategy: depend
+        STATUS=$(echo "$JOBS" \
+          | jq -r --arg JOB "$JOB_NAME" \
+          '.[] | select(.name == $JOB) | .status' \
+          | head -1)
 
-# ─────────────────────────────────────────
-# STAGE: run (PRODUCCION)
-# Solo disponible en rama main.
-# Lanza el child pipeline de produccion que contiene:
-#   - trigger-sala-a  (manual)
-#   - trigger-sala-b  (manual)
-#   - reports-status-prod (manual)
-# ─────────────────────────────────────────
+        echo "Estado ${JOB_NAME}: ${STATUS}"
 
-trigger-production:
-  stage: run
-  needs:
-    - job: generate-run-job
-      artifacts: true
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: never
-    - if: '$CI_COMMIT_BRANCH == "main"'
-      when: manual
-    - when: never
-  trigger:
-    include:
-      - artifact: production-child.yml
-        job: generate-run-job
-    strategy: depend
+        case "$STATUS" in
 
-# ─────────────────────────────────────────
-# STAGE: merge
-# Al terminar bien el pipeline de la rama, crea el MR a la siguiente:
-#   dev -> qa    qa -> main
-# El MR no se mergea solo: el merge habilita la siguiente rama.
-# ─────────────────────────────────────────
+          success)
+            echo "deploy-dev1-dcp terminó correctamente"
+            exit 0
+            ;;
 
-create-merge:
-  stage: merge
-  image:
-    name: quay.ocp.banorte.com/base/helm:git
-  needs:
-    - job: trigger-run-environment
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: never
-    - if: '$CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "qa"'
-      when: on_success
-    - when: never
-  script:
-    - python3 --version
-    - python3 scripts/crear_merge_request.py
+          failed)
+            echo "deploy-dev1-dcp terminó con error"
+            exit 1
+            ;;
+
+          canceled)
+            echo "deploy-dev1-dcp fue cancelado"
+            exit 1
+            ;;
+
+          skipped)
+            echo "deploy-dev1-dcp fue omitido"
+            exit 1
+            ;;
+
+          *)
+            echo "Todavía no termina. Continuamos esperando..."
+            sleep 15
+            ;;
+
+        esac
+      done
