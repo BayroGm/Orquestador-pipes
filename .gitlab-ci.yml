@@ -1,6 +1,7 @@
 proyecto-a:
   stage: wait-deploy
-  image: curlimages/curl:latest
+  image: quay.ocp.banorte.com/base/helm:git
+
 
   script:
     - |
