@@ -11,7 +11,7 @@ proyecto-a:
   script:
     - |
       PROJECT_ID="7146"
-      PIPELINE_ID="563443"
+      PIPELINE_ID="563513"
       JOB_NAME="deploy-dev1-gcp"
 
       echo "Esperando el job ${JOB_NAME}..."
