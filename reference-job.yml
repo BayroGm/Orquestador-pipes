@@ -1,6 +1,6 @@
 .reference:
   image: quay.ocp.banorte.com/base/helm:git
-
+  tags: ["qro"]
   script:
     - |
       CHECK_INTERVAL="5"
