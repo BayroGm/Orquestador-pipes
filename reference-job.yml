@@ -1,0 +1,18 @@
+default:
+  tags: ["qro"]
+
+stages:
+  - wait-deploy
+
+include: 
+  
+
+proyecto-a:
+  stage: wait-deploy
+  variables:
+    PROJECT_ID: "7146"
+    PIPELINE_ID: "568270"
+    JOB_NAME: "deploy-dev-1-gcp"
+
+  script:
+    - !reference [.reference, script]
