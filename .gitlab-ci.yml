@@ -52,8 +52,8 @@ proyecto-a:
 
           if [ "$CURL_EXIT" -ne 0 ]; then
             echo "ERROR: No fue posible consultar los downstream pipelines."
-            echo "Reintentando en 15 segundos..."
-            sleep 15
+            echo "Reintentando en 5 segundos..."
+            sleep 5
             continue
           fi
 
@@ -63,8 +63,8 @@ proyecto-a:
             echo "Respuesta:"
             cat /tmp/bridges.json || true
             echo
-            echo "Reintentando en 15 segundos..."
-            sleep 15
+            echo "Reintentando en 5 segundos..."
+            sleep 5
             continue
           fi
 
@@ -88,8 +88,8 @@ proyecto-a:
           if [ -z "$CHILD_PIPELINE_ID" ] || [ "$CHILD_PIPELINE_ID" = "null" ]; then
             echo
             echo "Todavía no existe un child pipeline."
-            echo "Reintentando en 15 segundos..."
-            sleep 15
+            echo "Reintentando en 5 segundos..."
+            sleep 5
             continue
           fi
 
@@ -124,8 +124,8 @@ proyecto-a:
 
         if [ "$CURL_EXIT" -ne 0 ]; then
           echo "ERROR: No fue posible consultar los jobs."
-          echo "Reintentando en 15 segundos..."
-          sleep 15
+          echo "Reintentando en 5 segundos..."
+          sleep 5
           continue
         fi
 
@@ -134,8 +134,8 @@ proyecto-a:
           echo
           cat /tmp/jobs.json || true
           echo
-          echo "Reintentando en 15 segundos..."
-          sleep 15
+          echo "Reintentando en 5 segundos..."
+          sleep 5
           continue
         fi
 
@@ -168,9 +168,9 @@ proyecto-a:
 
           echo
           echo "El job '${JOB_NAME}' todavía no aparece."
-          echo "Reintentando en 15 segundos..."
+          echo "Reintentando en 5 segundos..."
 
-          sleep 15
+          sleep 5
           continue
 
         fi
@@ -254,7 +254,7 @@ proyecto-a:
 
         esac
 
-        echo "Esperando 15 segundos..."
-        sleep 15
+        echo "Esperando 5 segundos..."
+        sleep 5
 
       done
