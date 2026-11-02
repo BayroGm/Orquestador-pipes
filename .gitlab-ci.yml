@@ -3,12 +3,14 @@ include:
 
 default:
   tags: ["qro"]
+  image: quay.ocp.banorte.com/base/helm:git
 
 stages:
   - wait-deploy
 
 proyecto-b:
   stage: wait-deploy
+
   variables:
     PROJECT_ID: "8000"
     PIPELINE_ID: "600123"
