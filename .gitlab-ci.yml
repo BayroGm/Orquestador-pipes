@@ -5,6 +5,9 @@ stages:
   - build
   - run
   - merge
+  - reports
+  - deploy-monitor
+
 
 
 variables:
@@ -172,3 +175,39 @@ create-merge:
   script:
     - python3 --version
     - python3 scripts/crear_merge_request.py
+
+generate-deploy-monitors:
+  stage: reports
+  image:
+    name: {IMAGE}
+  needs:
+    - job: {job_name}
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    TARGET_BRANCH: "{CI_COMMIT_BRANCH}"
+    DEPLOY_PREFIX: "deploy-"
+    DISCOVERY_TIMEOUT: "1800"
+    MONITOR_IMAGE: "{IMAGE}"
+    WAIT_SCRIPT: "scripts/esperar_deploy_job.py"
+    GIT_SSL_NO_VERIFY: "true"
+  script:
+    - python3 scripts/generar_monitores_deploy.py
+  artifacts:
+    paths:
+      - deploy-monitors.yml
+    when: always
+    expire_in: 7 days
+
+trigger-deploy-monitors:
+  stage: deploy-monitor
+  needs:
+    - job: generate-deploy-monitors
+      artifacts: true
+  trigger:
+    include:
+      - artifact: deploy-monitors.yml
+        job: generate-deploy-monitors
+    strategy: depend
+    
