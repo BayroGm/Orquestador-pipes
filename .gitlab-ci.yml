@@ -12,7 +12,7 @@ proyecto-a:
     - |
       PROJECT_ID="7146"
       PIPELINE_ID="568270"
-      JOB_NAME="deploy-dev1-gcp"
+      JOB_NAME="deploy-dev-1-gcp"
 
       echo "=================================================="
       echo "Esperando job de otro pipeline"
