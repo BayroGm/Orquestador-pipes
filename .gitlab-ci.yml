@@ -10,8 +10,8 @@ proyecto-a:
 
   script:
     - |
-      PROJECT_ID="7146"
-      PARENT_PIPELINE_ID="568270"
+      PROJECT_ID="6949"
+      PARENT_PIPELINE_ID="568311"
       JOB_NAME="deploy-dev-1-gcp"
 
       CHILD_PIPELINE_ID=""
