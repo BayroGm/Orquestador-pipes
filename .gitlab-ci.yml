@@ -14,7 +14,6 @@ proyecto-a:
       PARENT_PIPELINE_ID="568311"
       JOB_NAME="deploy-dev-1-gcp"
 
-      CHILD_PIPELINE_ID=""
       JOB_LINK_SHOWN="false"
 
       echo "Esperando ${JOB_NAME}..."
@@ -22,51 +21,14 @@ proyecto-a:
       while true; do
 
         # ==========================================
-        # BUSCAR CHILD PIPELINE
-        # ==========================================
-        if [ -z "$CHILD_PIPELINE_ID" ]; then
-
-          set +e
-
-          curl -k --silent \
-            --fail \
-            --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
-            "${CI_API_V4_URL}/projects/${PROJECT_ID}/pipelines/${PARENT_PIPELINE_ID}/bridges?per_page=100" \
-            -o /tmp/bridges.json
-
-          CURL_EXIT=$?
-
-          set -e
-
-          if [ "$CURL_EXIT" -ne 0 ]; then
-            echo "Child pipeline aún no está disponible..."
-            sleep 5
-            continue
-          fi
-
-          CHILD_PIPELINE_ID=$(jq -r '
-            .[]
-            | select(.downstream_pipeline != null)
-            | .downstream_pipeline.id
-          ' /tmp/bridges.json | head -1)
-
-          if [ -z "$CHILD_PIPELINE_ID" ] || [ "$CHILD_PIPELINE_ID" = "null" ]; then
-            echo "Child pipeline aún no está listo..."
-            sleep 5
-            continue
-          fi
-
-        fi
-
-        # ==========================================
-        # CONSULTAR JOBS DEL CHILD PIPELINE
+        # CONSULTAR JOBS DIRECTAMENTE DEL PIPELINE
         # ==========================================
         set +e
 
         curl -k --silent \
           --fail \
           --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
-          "${CI_API_V4_URL}/projects/${PROJECT_ID}/pipelines/${CHILD_PIPELINE_ID}/jobs?per_page=100" \
+          "${CI_API_V4_URL}/projects/${PROJECT_ID}/pipelines/${PIPELINE_ID}/jobs?per_page=100" \
           -o /tmp/jobs.json
 
         CURL_EXIT=$?
@@ -74,13 +36,13 @@ proyecto-a:
         set -e
 
         if [ "$CURL_EXIT" -ne 0 ]; then
-          echo "${JOB_NAME}: aún no está disponible..."
+          echo "${JOB_NAME}: no se pudo consultar. Reintentando..."
           sleep 5
           continue
         fi
 
         # ==========================================
-        # OBTENER DATOS DEL JOB
+        # OBTENER INFORMACIÓN DEL JOB
         # ==========================================
         STATUS=$(jq -r \
           --arg JOB "$JOB_NAME" \
@@ -110,7 +72,7 @@ proyecto-a:
         fi
 
         # ==========================================
-        # MOSTRAR LINK UNA SOLA VEZ
+        # MOSTRAR LINK SOLO UNA VEZ
         # ==========================================
         if [ "$JOB_LINK_SHOWN" = "false" ]; then
           echo
