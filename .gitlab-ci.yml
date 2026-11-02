@@ -14,153 +14,273 @@ proyecto-a:
       PIPELINE_ID="568270"
       JOB_NAME="deploy-dev-1-gcp"
 
+      CHECK_INTERVAL="15"
+
       FOUND_PROJECT_ID=""
       FOUND_PIPELINE_ID=""
       JOB_ID=""
       JOB_URL=""
+
       JOB_LINK_SHOWN="false"
+      LAST_PROGRESS=""
+      LAST_JOB_STATUS=""
 
       echo "Esperando ${JOB_NAME}..."
 
       while true; do
 
+        # Limpiar información de esta consulta
+        : > /tmp/active-jobs.txt
+
         # ==================================================
-        # LOCALIZAR EL JOB
-        # Primero en pipeline principal.
-        # Después en child pipelines.
+        # LOCALIZAR EL JOB DE FORMA ADAPTATIVA
+        # 1. Pipeline principal
+        # 2. Child pipelines
         # ==================================================
 
         if [ -z "$JOB_ID" ]; then
 
           # ------------------------------------------------
-          # BUSCAR EN EL PIPELINE PRINCIPAL
+          # CONSULTAR PIPELINE PRINCIPAL
           # ------------------------------------------------
 
-          curl -k --silent \
+          PARENT_HTTP_CODE=$(curl -k --silent \
+            --output /tmp/parent-jobs.json \
+            --write-out "%{http_code}" \
             --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
-            "${CI_API_V4_URL}/projects/${PROJECT_ID}/pipelines/${PIPELINE_ID}/jobs?per_page=100" \
-            -o /tmp/jobs.json || true
+            "${CI_API_V4_URL}/projects/${PROJECT_ID}/pipelines/${PIPELINE_ID}/jobs?per_page=100") || PARENT_CURL_EXIT=$?
 
-          JOB_ID=$(jq -r \
+          PARENT_CURL_EXIT=${PARENT_CURL_EXIT:-0}
+
+          if [ "$PARENT_CURL_EXIT" -ne 0 ]; then
+            echo "ERROR: No fue posible conectar con GitLab."
+            exit 1
+          fi
+
+          case "$PARENT_HTTP_CODE" in
+            200)
+              ;;
+
+            401)
+              echo "ERROR: ACCESS_TOKEN no está autorizado."
+              exit 1
+              ;;
+
+            403)
+              echo "ERROR: ACCESS_TOKEN no tiene permisos sobre el proyecto ${PROJECT_ID}."
+              exit 1
+              ;;
+
+            404)
+              echo "ERROR: No se encontró el pipeline ${PIPELINE_ID} en el proyecto ${PROJECT_ID}."
+              exit 1
+              ;;
+
+            *)
+              echo "ERROR: GitLab respondió HTTP ${PARENT_HTTP_CODE}."
+              cat /tmp/parent-jobs.json || true
+              exit 1
+              ;;
+          esac
+
+          # Buscar directamente en el pipeline principal
+          JOB_DATA=$(jq -c \
             --arg JOB "$JOB_NAME" \
-            '.[] | select(.name == $JOB) | .id' \
-            /tmp/jobs.json 2>/dev/null \
-            | head -1)
+            '.[] | select(.name == $JOB)' \
+            /tmp/parent-jobs.json 2>/dev/null \
+            | head -1 || true)
 
-          if [ -n "$JOB_ID" ] && [ "$JOB_ID" != "null" ]; then
+          if [ -n "$JOB_DATA" ] && [ "$JOB_DATA" != "null" ]; then
+
+            JOB_ID=$(echo "$JOB_DATA" | jq -r '.id')
+            JOB_URL=$(echo "$JOB_DATA" | jq -r '.web_url // ""')
 
             FOUND_PROJECT_ID="$PROJECT_ID"
             FOUND_PIPELINE_ID="$PIPELINE_ID"
 
           else
 
-            JOB_ID=""
-
-            # ----------------------------------------------
-            # NO ESTÁ EN EL PADRE
-            # BUSCAR CHILD PIPELINES
-            # ----------------------------------------------
-
-            curl -k --silent \
-              --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
-              "${CI_API_V4_URL}/projects/${PROJECT_ID}/pipelines/${PIPELINE_ID}/bridges?per_page=100" \
-              -o /tmp/bridges.json || true
-
-            # ----------------------------------------------
-            # RECORRER TODOS LOS CHILD PIPELINES
-            # ----------------------------------------------
-
-            jq -r '
-              .[]
-              | select(.downstream_pipeline != null)
-              | [
-                  .downstream_pipeline.id,
-                  (.downstream_pipeline.project_id // "")
-                ]
-              | @tsv
-            ' /tmp/bridges.json 2>/dev/null > /tmp/children.txt || true
-
-            while IFS="$(printf '\t')" read -r CHILD_ID CHILD_PROJECT_ID; do
-
-              [ -z "$CHILD_ID" ] && continue
-
-              # Si GitLab no devuelve project_id,
-              # usamos el proyecto padre.
-              if [ -z "$CHILD_PROJECT_ID" ] || [ "$CHILD_PROJECT_ID" = "null" ]; then
-                CHILD_PROJECT_ID="$PROJECT_ID"
-              fi
-
-              curl -k --silent \
-                --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
-                "${CI_API_V4_URL}/projects/${CHILD_PROJECT_ID}/pipelines/${CHILD_ID}/jobs?per_page=100" \
-                -o /tmp/child-jobs.json || true
-
-              FOUND_JOB_ID=$(jq -r \
-                --arg JOB "$JOB_NAME" \
-                '.[] | select(.name == $JOB) | .id' \
-                /tmp/child-jobs.json 2>/dev/null \
-                | head -1)
-
-              if [ -n "$FOUND_JOB_ID" ] && [ "$FOUND_JOB_ID" != "null" ]; then
-
-                JOB_ID="$FOUND_JOB_ID"
-                FOUND_PROJECT_ID="$CHILD_PROJECT_ID"
-                FOUND_PIPELINE_ID="$CHILD_ID"
-
-                break
-              fi
-
-            done < /tmp/children.txt
+            # Guardar jobs activos del pipeline principal
+            jq -r \
+              --arg TARGET "$JOB_NAME" \
+              --arg PIPELINE "$PIPELINE_ID" '
+                .[]
+                | select(.name != $TARGET)
+                | select(
+                    .status == "running"
+                    or .status == "pending"
+                    or .status == "created"
+                    or .status == "preparing"
+                    or .status == "waiting_for_resource"
+                    or .status == "scheduled"
+                    or .status == "manual"
+                  )
+                | "\(.name)|\(.status)|\($PIPELINE)"
+              ' /tmp/parent-jobs.json \
+              >> /tmp/active-jobs.txt 2>/dev/null || true
 
           fi
 
+          # ------------------------------------------------
+          # SI NO ESTÁ EN EL PADRE, BUSCAR EN LOS CHILD
+          # ------------------------------------------------
+
+          if [ -z "$JOB_ID" ]; then
+
+            BRIDGES_HTTP_CODE=$(curl -k --silent \
+              --output /tmp/bridges.json \
+              --write-out "%{http_code}" \
+              --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
+              "${CI_API_V4_URL}/projects/${PROJECT_ID}/pipelines/${PIPELINE_ID}/bridges?per_page=100") || BRIDGES_CURL_EXIT=$?
+
+            BRIDGES_CURL_EXIT=${BRIDGES_CURL_EXIT:-0}
+
+            if [ "$BRIDGES_CURL_EXIT" -eq 0 ] && [ "$BRIDGES_HTTP_CODE" = "200" ]; then
+
+              jq -r '
+                .[]
+                | select(.downstream_pipeline != null)
+                | [
+                    .downstream_pipeline.id,
+                    (.downstream_pipeline.project_id // "")
+                  ]
+                | @tsv
+              ' /tmp/bridges.json 2>/dev/null \
+                > /tmp/children.txt || true
+
+              # Recorrer todos los child pipelines
+              while IFS="$(printf '\t')" read -r CHILD_PIPELINE_ID CHILD_PROJECT_ID; do
+
+                [ -z "$CHILD_PIPELINE_ID" ] && continue
+
+                # Si project_id no viene en downstream_pipeline,
+                # se utiliza el proyecto del pipeline padre.
+                if [ -z "$CHILD_PROJECT_ID" ] || [ "$CHILD_PROJECT_ID" = "null" ]; then
+                  CHILD_PROJECT_ID="$PROJECT_ID"
+                fi
+
+                CHILD_HTTP_CODE=$(curl -k --silent \
+                  --output "/tmp/child-${CHILD_PIPELINE_ID}-jobs.json" \
+                  --write-out "%{http_code}" \
+                  --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
+                  "${CI_API_V4_URL}/projects/${CHILD_PROJECT_ID}/pipelines/${CHILD_PIPELINE_ID}/jobs?per_page=100") || CHILD_CURL_EXIT=$?
+
+                CHILD_CURL_EXIT=${CHILD_CURL_EXIT:-0}
+
+                if [ "$CHILD_CURL_EXIT" -ne 0 ] || [ "$CHILD_HTTP_CODE" != "200" ]; then
+                  continue
+                fi
+
+                # Buscar el job objetivo dentro del child
+                JOB_DATA=$(jq -c \
+                  --arg JOB "$JOB_NAME" \
+                  '.[] | select(.name == $JOB)' \
+                  "/tmp/child-${CHILD_PIPELINE_ID}-jobs.json" 2>/dev/null \
+                  | head -1 || true)
+
+                if [ -n "$JOB_DATA" ] && [ "$JOB_DATA" != "null" ]; then
+
+                  JOB_ID=$(echo "$JOB_DATA" | jq -r '.id')
+                  JOB_URL=$(echo "$JOB_DATA" | jq -r '.web_url // ""')
+
+                  FOUND_PROJECT_ID="$CHILD_PROJECT_ID"
+                  FOUND_PIPELINE_ID="$CHILD_PIPELINE_ID"
+
+                  break
+                fi
+
+                # El job objetivo todavía no existe.
+                # Guardar los jobs activos de este child.
+                jq -r \
+                  --arg TARGET "$JOB_NAME" \
+                  --arg PIPELINE "$CHILD_PIPELINE_ID" '
+                    .[]
+                    | select(.name != $TARGET)
+                    | select(
+                        .status == "running"
+                        or .status == "pending"
+                        or .status == "created"
+                        or .status == "preparing"
+                        or .status == "waiting_for_resource"
+                        or .status == "scheduled"
+                        or .status == "manual"
+                      )
+                    | "\(.name)|\(.status)|\($PIPELINE)"
+                  ' "/tmp/child-${CHILD_PIPELINE_ID}-jobs.json" \
+                  >> /tmp/active-jobs.txt 2>/dev/null || true
+
+              done < /tmp/children.txt
+
+            fi
+
+          fi
 
           # ==================================================
-          # TODAVÍA NO SE ENCONTRÓ
+          # EL JOB OBJETIVO TODAVÍA NO EXISTE
           # ==================================================
 
           if [ -z "$JOB_ID" ] || [ "$JOB_ID" = "null" ]; then
 
-            echo "${JOB_NAME}: aún no está disponible..."
+            CURRENT_PROGRESS=$(sort -u /tmp/active-jobs.txt 2>/dev/null || true)
+
+            # Imprimir solamente si cambió la lista de jobs activos
+            if [ "$CURRENT_PROGRESS" != "$LAST_PROGRESS" ]; then
+
+              echo
+
+              if [ -n "$CURRENT_PROGRESS" ]; then
+
+                echo "Jobs previos en proceso:"
+
+                echo "$CURRENT_PROGRESS" | while IFS='|' read -r ACTIVE_NAME ACTIVE_STATUS ACTIVE_PIPELINE; do
+                  echo "- ${ACTIVE_NAME}: ${ACTIVE_STATUS} (pipeline ${ACTIVE_PIPELINE})"
+                done
+
+              else
+
+                echo "No hay jobs previos activos todavía."
+
+              fi
+
+              echo
+              echo "${JOB_NAME}: aún no está disponible..."
+
+              LAST_PROGRESS="$CURRENT_PROGRESS"
+
+            fi
 
             JOB_ID=""
 
-            sleep 15
+            sleep "$CHECK_INTERVAL"
             continue
 
           fi
 
-
-          # ==================================================
-          # OBTENER INFORMACIÓN DEL JOB ENCONTRADO
-          # ==================================================
-
-          curl -k --silent \
-            --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
-            "${CI_API_V4_URL}/projects/${FOUND_PROJECT_ID}/jobs/${JOB_ID}" \
-            -o /tmp/job.json || true
-
-          JOB_URL=$(jq -r '.web_url // ""' /tmp/job.json)
-
         fi
 
-
         # ==================================================
-        # CONSULTAR ESTADO ACTUAL DEL JOB
+        # CONSULTAR EL ESTADO ACTUAL DEL JOB ENCONTRADO
         # ==================================================
 
-        curl -k --silent \
+        JOB_HTTP_CODE=$(curl -k --silent \
+          --output /tmp/job.json \
+          --write-out "%{http_code}" \
           --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
-          "${CI_API_V4_URL}/projects/${FOUND_PROJECT_ID}/jobs/${JOB_ID}" \
-          -o /tmp/job.json || true
+          "${CI_API_V4_URL}/projects/${FOUND_PROJECT_ID}/jobs/${JOB_ID}") || JOB_CURL_EXIT=$?
+
+        JOB_CURL_EXIT=${JOB_CURL_EXIT:-0}
+
+        if [ "$JOB_CURL_EXIT" -ne 0 ] || [ "$JOB_HTTP_CODE" != "200" ]; then
+          echo "${JOB_NAME}: no se pudo actualizar su estado."
+          sleep "$CHECK_INTERVAL"
+          continue
+        fi
 
         STATUS=$(jq -r '.status // ""' /tmp/job.json)
-
         JOB_URL=$(jq -r '.web_url // ""' /tmp/job.json)
 
-
         # ==================================================
-        # MOSTRAR INFORMACIÓN UNA SOLA VEZ
+        # MOSTRAR EL LINK UNA SOLA VEZ
         # ==================================================
 
         if [ "$JOB_LINK_SHOWN" = "false" ]; then
@@ -170,7 +290,13 @@ proyecto-a:
           echo "Job:      ${JOB_NAME}"
           echo "Pipeline: ${FOUND_PIPELINE_ID}"
           echo "Estado:   ${STATUS}"
-          echo "Link:     ${JOB_URL}"
+
+          if [ -n "$JOB_URL" ] && [ "$JOB_URL" != "null" ]; then
+            echo "Link:     ${JOB_URL}"
+          else
+            echo "Link:     no disponible"
+          fi
+
           echo "============================================"
           echo
 
@@ -178,72 +304,64 @@ proyecto-a:
 
         fi
 
-
         # ==================================================
-        # EVALUAR ESTADO
+        # IMPRIMIR ESTADO SOLO CUANDO CAMBIE
         # ==================================================
 
-        case "$STATUS" in
+        if [ "$STATUS" != "$LAST_JOB_STATUS" ]; then
 
-          success)
+          case "$STATUS" in
 
-            echo "${JOB_NAME}: SUCCESS"
-            exit 0
-            ;;
+            success)
+              echo "${JOB_NAME}: SUCCESS"
+              exit 0
+              ;;
 
+            failed)
+              echo "${JOB_NAME}: FAILED"
+              echo
+              echo "Motivo del fallo:"
+              echo "--------------------------------------------"
 
-          failed)
+              curl -k --silent \
+                --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
+                "${CI_API_V4_URL}/projects/${FOUND_PROJECT_ID}/jobs/${JOB_ID}/trace" \
+                | grep -vE 'section_(start|end):|Cleaning up project directory' \
+                | tail -20 || true
 
-            echo "${JOB_NAME}: FAILED"
-            echo
-            echo "Motivo del fallo:"
-            echo "--------------------------------------------"
+              echo "--------------------------------------------"
 
-            curl -k --silent \
-              --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
-              "${CI_API_V4_URL}/projects/${FOUND_PROJECT_ID}/jobs/${JOB_ID}/trace" \
-              | grep -vE 'section_(start|end):|Cleaning up project directory' \
-              | tail -20 || true
+              exit 1
+              ;;
 
-            echo "--------------------------------------------"
+            canceled)
+              echo "${JOB_NAME}: CANCELED"
+              exit 1
+              ;;
 
-            exit 1
-            ;;
+            skipped)
+              echo "${JOB_NAME}: SKIPPED"
+              exit 1
+              ;;
 
+            pending|running|created|preparing|waiting_for_resource|scheduled)
+              echo "${JOB_NAME}: aún no está listo (${STATUS})..."
+              ;;
 
-          canceled)
+            manual)
+              echo "${JOB_NAME}: esperando ejecución manual..."
+              ;;
 
-            echo "${JOB_NAME}: CANCELED"
-            exit 1
-            ;;
+            *)
+              echo "${JOB_NAME}: estado ${STATUS}, esperando..."
+              ;;
 
+          esac
 
-          skipped)
+          LAST_JOB_STATUS="$STATUS"
 
-            echo "${JOB_NAME}: SKIPPED"
-            exit 1
-            ;;
+        fi
 
-
-          pending|running|created|preparing|waiting_for_resource|scheduled)
-
-            echo "${JOB_NAME}: aún no está listo (${STATUS})..."
-            ;;
-
-
-          manual)
-
-            echo "${JOB_NAME}: esperando ejecución manual..."
-            ;;
-
-
-          *)
-
-            echo "${JOB_NAME}: estado ${STATUS}, esperando..."
-            ;;
-
-        esac
-
-        sleep 15
+        sleep "$CHECK_INTERVAL"
 
       done
