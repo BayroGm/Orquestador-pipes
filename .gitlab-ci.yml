@@ -2,180 +2,23 @@ default:
   tags: ["qro"]
 
 stages:
-  - wait-deploy
+  - deploy
 
-proyecto-a:
-  stage: wait-deploy
+deploy-dev-1-gcp:
+  stage: deploy
   image: quay.ocp.banorte.com/base/helm:git
 
   script:
     - |
-      PROJECT_ID="7146"
-      PARENT_PIPELINE_ID="568270"
-      JOB_NAME="deploy-dev-1-gcp"
+      echo "Iniciando despliegue de prueba..."
+      echo "Validando configuración..."
+      sleep 5
 
-      CHILD_PIPELINE_ID=""
-      JOB_LINK_SHOWN="false"
+      echo "Ejecutando despliegue..."
+      sleep 5
 
-      echo "Esperando ${JOB_NAME}..."
+      echo "ERROR: No fue posible realizar el despliegue"
+      echo "ERROR: Fallo simulado para probar el orquestador"
+      echo "ERROR: deployment-dev-1-gcp terminó incorrectamente"
 
-      while true; do
-
-        # ==========================================
-        # BUSCAR CHILD PIPELINE
-        # ==========================================
-        if [ -z "$CHILD_PIPELINE_ID" ]; then
-
-          set +e
-
-          curl -k --silent \
-            --fail \
-            --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
-            "${CI_API_V4_URL}/projects/${PROJECT_ID}/pipelines/${PARENT_PIPELINE_ID}/bridges?per_page=100" \
-            -o /tmp/bridges.json
-
-          CURL_EXIT=$?
-
-          set -e
-
-          if [ "$CURL_EXIT" -ne 0 ]; then
-            echo "Child pipeline aún no está disponible..."
-            sleep 5
-            continue
-          fi
-
-          CHILD_PIPELINE_ID=$(jq -r '
-            .[]
-            | select(.downstream_pipeline != null)
-            | .downstream_pipeline.id
-          ' /tmp/bridges.json | head -1)
-
-          if [ -z "$CHILD_PIPELINE_ID" ] || [ "$CHILD_PIPELINE_ID" = "null" ]; then
-            echo "Child pipeline aún no está listo..."
-            sleep 5
-            continue
-          fi
-
-        fi
-
-        # ==========================================
-        # CONSULTAR JOBS DEL CHILD PIPELINE
-        # ==========================================
-        set +e
-
-        curl -k --silent \
-          --fail \
-          --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
-          "${CI_API_V4_URL}/projects/${PROJECT_ID}/pipelines/${CHILD_PIPELINE_ID}/jobs?per_page=100" \
-          -o /tmp/jobs.json
-
-        CURL_EXIT=$?
-
-        set -e
-
-        if [ "$CURL_EXIT" -ne 0 ]; then
-          echo "${JOB_NAME}: aún no está disponible..."
-          sleep 5
-          continue
-        fi
-
-        # ==========================================
-        # OBTENER DATOS DEL JOB
-        # ==========================================
-        STATUS=$(jq -r \
-          --arg JOB "$JOB_NAME" \
-          '.[] | select(.name == $JOB) | .status' \
-          /tmp/jobs.json \
-          | head -1)
-
-        JOB_ID=$(jq -r \
-          --arg JOB "$JOB_NAME" \
-          '.[] | select(.name == $JOB) | .id' \
-          /tmp/jobs.json \
-          | head -1)
-
-        JOB_URL=$(jq -r \
-          --arg JOB "$JOB_NAME" \
-          '.[] | select(.name == $JOB) | .web_url' \
-          /tmp/jobs.json \
-          | head -1)
-
-        # ==========================================
-        # JOB TODAVÍA NO EXISTE
-        # ==========================================
-        if [ -z "$STATUS" ] || [ "$STATUS" = "null" ]; then
-          echo "${JOB_NAME}: aún no está listo..."
-          sleep 5
-          continue
-        fi
-
-        # ==========================================
-        # MOSTRAR LINK UNA SOLA VEZ
-        # ==========================================
-        if [ "$JOB_LINK_SHOWN" = "false" ]; then
-          echo
-          echo "============================================"
-          echo "Job:  ${JOB_NAME}"
-          echo "Link: ${JOB_URL}"
-          echo "============================================"
-          echo
-
-          JOB_LINK_SHOWN="true"
-        fi
-
-        # ==========================================
-        # EVALUAR ESTADO
-        # ==========================================
-        case "$STATUS" in
-
-          success)
-            echo "${JOB_NAME}: SUCCESS"
-            exit 0
-            ;;
-
-          failed)
-            echo "${JOB_NAME}: FAILED"
-            echo
-            echo "Motivo del fallo:"
-            echo "--------------------------------------------"
-
-            set +e
-
-            curl -k --silent \
-              --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
-              "${CI_API_V4_URL}/projects/${PROJECT_ID}/jobs/${JOB_ID}/trace" \
-              | tail -30
-
-            set -e
-
-            echo "--------------------------------------------"
-            exit 1
-            ;;
-
-          canceled)
-            echo "${JOB_NAME}: CANCELED"
-            exit 1
-            ;;
-
-          skipped)
-            echo "${JOB_NAME}: SKIPPED"
-            exit 1
-            ;;
-
-          running|pending|created|preparing|waiting_for_resource|scheduled)
-            echo "${JOB_NAME}: aún no está listo (${STATUS})..."
-            ;;
-
-          manual)
-            echo "${JOB_NAME}: esperando ejecución manual..."
-            ;;
-
-          *)
-            echo "${JOB_NAME}: estado ${STATUS}, esperando..."
-            ;;
-
-        esac
-
-        sleep 5
-
-      done
+      exit 1
