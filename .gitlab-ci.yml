@@ -1,6 +1,8 @@
-default: 
+default:
   tags: ["qro"]
-
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
+    
 stages:
   - build
   - run
