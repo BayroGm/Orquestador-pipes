@@ -1,9 +1,9 @@
-default: 
+default:
   tags: ["qro"]
 
 stages:
   - wait-deploy
-  
+
 proyecto-a:
   stage: wait-deploy
   image: quay.ocp.banorte.com/base/helm:git
@@ -17,46 +17,78 @@ proyecto-a:
       echo "Esperando el job ${JOB_NAME}..."
       echo "Proyecto: ${PROJECT_ID}"
       echo "Pipeline: ${PIPELINE_ID}"
+      echo
 
       while true; do
 
-        JOBS=$(curl --silent --fail \
+        echo "Consultando estado del pipeline..."
+
+        HTTP_CODE=$(curl --silent \
+          --output /tmp/jobs.json \
+          --write-out "%{http_code}" \
           --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
           "${CI_API_V4_URL}/projects/${PROJECT_ID}/pipelines/${PIPELINE_ID}/jobs")
 
-        STATUS=$(echo "$JOBS" \
-          | jq -r --arg JOB "$JOB_NAME" \
+        echo "HTTP CODE: ${HTTP_CODE}"
+
+        if [ "$HTTP_CODE" != "200" ]; then
+          echo "No se pudo consultar la API de GitLab."
+          echo "Respuesta:"
+          cat /tmp/jobs.json || true
+          echo
+          echo "Reintentando..."
+          sleep 15
+          continue
+        fi
+
+        STATUS=$(jq -r \
+          --arg JOB "$JOB_NAME" \
           '.[] | select(.name == $JOB) | .status' \
+          /tmp/jobs.json \
           | head -1)
+
+        if [ -z "$STATUS" ] || [ "$STATUS" = "null" ]; then
+          echo "El job ${JOB_NAME} todavía no aparece en el pipeline."
+          echo "Reintentando..."
+          sleep 15
+          continue
+        fi
 
         echo "Estado ${JOB_NAME}: ${STATUS}"
 
         case "$STATUS" in
 
           success)
-            echo "deploy-dev1-dcp terminó correctamente"
+            echo "${JOB_NAME} terminó correctamente."
             exit 0
             ;;
 
           failed)
-            echo "deploy-dev1-dcp terminó con error"
+            echo "${JOB_NAME} terminó con error."
             exit 1
             ;;
 
           canceled)
-            echo "deploy-dev1-dcp fue cancelado"
+            echo "${JOB_NAME} fue cancelado."
             exit 1
             ;;
 
           skipped)
-            echo "deploy-dev1-dcp fue omitido"
+            echo "${JOB_NAME} fue omitido."
             exit 1
             ;;
 
+          running|pending|created|waiting_for_resource|preparing|scheduled|manual)
+            echo "${JOB_NAME} todavía no termina. Continuamos esperando..."
+            sleep 15
+            ;;
+
           *)
-            echo "Todavía no termina. Continuamos esperando..."
+            echo "Estado desconocido: ${STATUS}"
+            echo "Continuamos esperando..."
             sleep 15
             ;;
 
         esac
+
       done
