@@ -20,13 +20,17 @@ proyecto-a:
 
       while true; do
 
+        # ==========================================
+        # CONSULTAR JOBS DEL PIPELINE
+        # ==========================================
+
+        CURL_EXIT=0
+
         HTTP_CODE=$(curl -k --silent \
           --output /tmp/jobs.json \
           --write-out "%{http_code}" \
           --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
           "${CI_API_V4_URL}/projects/${PROJECT_ID}/pipelines/${PIPELINE_ID}/jobs?per_page=100") || CURL_EXIT=$?
-
-        CURL_EXIT=${CURL_EXIT:-0}
 
         if [ "$CURL_EXIT" -ne 0 ]; then
           echo "ERROR: No fue posible conectar con GitLab."
@@ -34,25 +38,23 @@ proyecto-a:
         fi
 
         case "$HTTP_CODE" in
+
           200)
             ;;
 
           401)
             echo "ERROR: ACCESS_TOKEN no está autorizado."
-            cat /tmp/jobs.json || true
             exit 1
             ;;
 
           403)
             echo "ERROR: ACCESS_TOKEN no tiene permisos para consultar el proyecto."
-            cat /tmp/jobs.json || true
             exit 1
             ;;
 
           404)
             echo "ERROR: No se encontró el pipeline ${PIPELINE_ID} en el proyecto ${PROJECT_ID}."
             echo "Comprueba PROJECT_ID y PIPELINE_ID."
-            cat /tmp/jobs.json || true
             exit 1
             ;;
 
@@ -61,7 +63,13 @@ proyecto-a:
             cat /tmp/jobs.json || true
             exit 1
             ;;
+
         esac
+
+
+        # ==========================================
+        # OBTENER INFORMACIÓN DEL JOB
+        # ==========================================
 
         STATUS=$(jq -r \
           --arg JOB "$JOB_NAME" \
@@ -81,31 +89,59 @@ proyecto-a:
           /tmp/jobs.json \
           | head -1)
 
+
+        # ==========================================
+        # EL JOB TODAVÍA NO EXISTE
+        # ==========================================
+
         if [ -z "$STATUS" ] || [ "$STATUS" = "null" ]; then
           echo "${JOB_NAME}: aún no está disponible..."
-          sleep 5
+          sleep 15
           continue
         fi
 
+
+        # ==========================================
+        # MOSTRAR INFORMACIÓN DEL JOB UNA SOLA VEZ
+        # ==========================================
+
         if [ "$JOB_LINK_SHOWN" = "false" ]; then
+
           echo
           echo "============================================"
-          echo "Job:  ${JOB_NAME}"
-          echo "Link: ${JOB_URL}"
+          echo "Job:    ${JOB_NAME}"
+          echo "Estado: ${STATUS}"
+
+          if [ -n "$JOB_URL" ] && [ "$JOB_URL" != "null" ]; then
+            echo "Link:   ${JOB_URL}"
+          else
+            echo "Link:   no disponible"
+          fi
+
           echo "============================================"
           echo
 
           JOB_LINK_SHOWN="true"
+
         fi
+
+
+        # ==========================================
+        # EVALUAR ESTADO DEL JOB
+        # ==========================================
 
         case "$STATUS" in
 
           success)
+
             echo "${JOB_NAME}: SUCCESS"
             exit 0
+
             ;;
 
+
           failed)
+
             echo "${JOB_NAME}: FAILED"
             echo
             echo "Motivo del fallo:"
@@ -114,36 +150,55 @@ proyecto-a:
             curl -k --silent \
               --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
               "${CI_API_V4_URL}/projects/${PROJECT_ID}/jobs/${JOB_ID}/trace" \
-              | tail -30 || true
+              | grep -vE 'section_(start|end):|Cleaning up project directory' \
+              | tail -20 || true
 
             echo "--------------------------------------------"
+
             exit 1
+
             ;;
+
 
           canceled)
+
             echo "${JOB_NAME}: CANCELED"
             exit 1
+
             ;;
+
 
           skipped)
+
             echo "${JOB_NAME}: SKIPPED"
             exit 1
+
             ;;
+
 
           pending|running|created|preparing|waiting_for_resource|scheduled)
+
             echo "${JOB_NAME}: aún no está listo (${STATUS})..."
+
             ;;
+
 
           manual)
+
             echo "${JOB_NAME}: esperando ejecución manual..."
+
             ;;
 
+
           *)
+
             echo "${JOB_NAME}: estado ${STATUS}, esperando..."
+
             ;;
 
         esac
 
-        sleep 5
+
+        sleep 15
 
       done
