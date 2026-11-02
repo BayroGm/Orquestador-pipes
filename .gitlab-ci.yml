@@ -32,6 +32,12 @@ variables:
 
   GIT_SSL_NO_VERIFY: "true"
 
+
+
+default:
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
+
 # ─────────────────────────────────────────
 # STAGE: build
 # ─────────────────────────────────────────
