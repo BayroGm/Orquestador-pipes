@@ -17,29 +17,47 @@ proyecto-a:
       echo "Esperando el job ${JOB_NAME}..."
       echo "Proyecto: ${PROJECT_ID}"
       echo "Pipeline: ${PIPELINE_ID}"
-      echo
 
       while true; do
 
+        echo
         echo "Consultando estado del pipeline..."
 
-        HTTP_CODE=$(curl --silent \
+        set +e
+
+        HTTP_CODE=$(curl -k --silent \
           --output /tmp/jobs.json \
           --write-out "%{http_code}" \
           --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
           "${CI_API_V4_URL}/projects/${PROJECT_ID}/pipelines/${PIPELINE_ID}/jobs")
 
+        CURL_EXIT=$?
+
+        set -e
+
+        echo "CURL EXIT CODE: ${CURL_EXIT}"
         echo "HTTP CODE: ${HTTP_CODE}"
 
-        if [ "$HTTP_CODE" != "200" ]; then
-          echo "No se pudo consultar la API de GitLab."
-          echo "Respuesta:"
-          cat /tmp/jobs.json || true
-          echo
-          echo "Reintentando..."
+        if [ "$CURL_EXIT" -ne 0 ]; then
+          echo "curl no pudo consultar GitLab."
+          echo "Reintentando en 15 segundos..."
           sleep 15
           continue
         fi
+
+        if [ "$HTTP_CODE" != "200" ]; then
+          echo "GitLab respondió con HTTP ${HTTP_CODE}"
+          echo "Respuesta:"
+          cat /tmp/jobs.json || true
+          echo
+          echo "Reintentando en 15 segundos..."
+          sleep 15
+          continue
+        fi
+
+        echo "Consulta realizada correctamente."
+
+        set +e
 
         STATUS=$(jq -r \
           --arg JOB "$JOB_NAME" \
@@ -47,9 +65,20 @@ proyecto-a:
           /tmp/jobs.json \
           | head -1)
 
+        JQ_EXIT=$?
+
+        set -e
+
+        if [ "$JQ_EXIT" -ne 0 ]; then
+          echo "ERROR ejecutando jq."
+          echo "Respuesta recibida:"
+          cat /tmp/jobs.json || true
+          exit 1
+        fi
+
         if [ -z "$STATUS" ] || [ "$STATUS" = "null" ]; then
-          echo "El job ${JOB_NAME} todavía no aparece en el pipeline."
-          echo "Reintentando..."
+          echo "El job ${JOB_NAME} todavía no aparece."
+          echo "Reintentando en 15 segundos..."
           sleep 15
           continue
         fi
@@ -79,12 +108,13 @@ proyecto-a:
             ;;
 
           running|pending|created|waiting_for_resource|preparing|scheduled|manual)
-            echo "${JOB_NAME} todavía no termina. Continuamos esperando..."
+            echo "${JOB_NAME} todavía no termina."
+            echo "Continuamos esperando..."
             sleep 15
             ;;
 
           *)
-            echo "Estado desconocido: ${STATUS}"
+            echo "Estado recibido: ${STATUS}"
             echo "Continuamos esperando..."
             sleep 15
             ;;
