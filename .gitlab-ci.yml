@@ -10,8 +10,8 @@ proyecto-a:
 
   script:
     - |
-      PROJECT_ID="6949"
-      PIPELINE_ID="568311"
+      PROJECT_ID="7146"
+      PIPELINE_ID="568270"
       JOB_NAME="deploy-dev-1-gcp"
 
       FOUND_PROJECT_ID=""
