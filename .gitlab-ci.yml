@@ -184,8 +184,6 @@ create-merge:
 
 generate-deploy-monitors:
   stage: reports
-  image:
-    name: {IMAGE}
   needs:
     - job: {job_name}
   variables:
