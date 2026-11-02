@@ -11,7 +11,7 @@ proyecto-a:
   script:
     - |
       PROJECT_ID="6949"
-      PARENT_PIPELINE_ID="568311"
+      PIPELINE_ID="568311"
       JOB_NAME="deploy-dev-1-gcp"
 
       JOB_LINK_SHOWN="false"
@@ -20,30 +20,49 @@ proyecto-a:
 
       while true; do
 
-        # ==========================================
-        # CONSULTAR JOBS DIRECTAMENTE DEL PIPELINE
-        # ==========================================
-        set +e
-
-        curl -k --silent \
-          --fail \
+        HTTP_CODE=$(curl -k --silent \
+          --output /tmp/jobs.json \
+          --write-out "%{http_code}" \
           --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
-          "${CI_API_V4_URL}/projects/${PROJECT_ID}/pipelines/${PIPELINE_ID}/jobs?per_page=100" \
-          -o /tmp/jobs.json
+          "${CI_API_V4_URL}/projects/${PROJECT_ID}/pipelines/${PIPELINE_ID}/jobs?per_page=100") || CURL_EXIT=$?
 
-        CURL_EXIT=$?
-
-        set -e
+        CURL_EXIT=${CURL_EXIT:-0}
 
         if [ "$CURL_EXIT" -ne 0 ]; then
-          echo "${JOB_NAME}: no se pudo consultar. Reintentando..."
-          sleep 5
-          continue
+          echo "ERROR: No fue posible conectar con GitLab."
+          exit 1
         fi
 
-        # ==========================================
-        # OBTENER INFORMACIÓN DEL JOB
-        # ==========================================
+        case "$HTTP_CODE" in
+          200)
+            ;;
+
+          401)
+            echo "ERROR: ACCESS_TOKEN no está autorizado."
+            cat /tmp/jobs.json || true
+            exit 1
+            ;;
+
+          403)
+            echo "ERROR: ACCESS_TOKEN no tiene permisos para consultar el proyecto."
+            cat /tmp/jobs.json || true
+            exit 1
+            ;;
+
+          404)
+            echo "ERROR: No se encontró el pipeline ${PIPELINE_ID} en el proyecto ${PROJECT_ID}."
+            echo "Comprueba PROJECT_ID y PIPELINE_ID."
+            cat /tmp/jobs.json || true
+            exit 1
+            ;;
+
+          *)
+            echo "ERROR: GitLab respondió HTTP ${HTTP_CODE}."
+            cat /tmp/jobs.json || true
+            exit 1
+            ;;
+        esac
+
         STATUS=$(jq -r \
           --arg JOB "$JOB_NAME" \
           '.[] | select(.name == $JOB) | .status' \
@@ -62,18 +81,12 @@ proyecto-a:
           /tmp/jobs.json \
           | head -1)
 
-        # ==========================================
-        # JOB TODAVÍA NO EXISTE
-        # ==========================================
         if [ -z "$STATUS" ] || [ "$STATUS" = "null" ]; then
-          echo "${JOB_NAME}: aún no está listo..."
+          echo "${JOB_NAME}: aún no está disponible..."
           sleep 5
           continue
         fi
 
-        # ==========================================
-        # MOSTRAR LINK SOLO UNA VEZ
-        # ==========================================
         if [ "$JOB_LINK_SHOWN" = "false" ]; then
           echo
           echo "============================================"
@@ -85,9 +98,6 @@ proyecto-a:
           JOB_LINK_SHOWN="true"
         fi
 
-        # ==========================================
-        # EVALUAR ESTADO
-        # ==========================================
         case "$STATUS" in
 
           success)
@@ -101,14 +111,10 @@ proyecto-a:
             echo "Motivo del fallo:"
             echo "--------------------------------------------"
 
-            set +e
-
             curl -k --silent \
               --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
               "${CI_API_V4_URL}/projects/${PROJECT_ID}/jobs/${JOB_ID}/trace" \
-              | tail -30
-
-            set -e
+              | tail -30 || true
 
             echo "--------------------------------------------"
             exit 1
@@ -124,7 +130,7 @@ proyecto-a:
             exit 1
             ;;
 
-          running|pending|created|preparing|waiting_for_resource|scheduled)
+          pending|running|created|preparing|waiting_for_resource|scheduled)
             echo "${JOB_NAME}: aún no está listo (${STATUS})..."
             ;;
 
