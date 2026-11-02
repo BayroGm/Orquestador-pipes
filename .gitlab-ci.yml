@@ -1,5 +1,5 @@
 include:
-  - local: '/reference-job.yml'
+  - local: 'reference-job.yml'
 
 default:
   tags: ["qro"]
