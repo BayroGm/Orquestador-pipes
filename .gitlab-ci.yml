@@ -11,30 +11,109 @@ proyecto-a:
   script:
     - |
       PROJECT_ID="7146"
-      PIPELINE_ID="568270"
+      PARENT_PIPELINE_ID="568270"
       JOB_NAME="deploy-dev-1-gcp"
 
       echo "=================================================="
-      echo "Esperando job de otro pipeline"
+      echo "Esperando job de CHILD PIPELINE"
       echo "=================================================="
-      echo "Proyecto:  ${PROJECT_ID}"
-      echo "Pipeline:  ${PIPELINE_ID}"
-      echo "Job:       ${JOB_NAME}"
+      echo "Proyecto:       ${PROJECT_ID}"
+      echo "Pipeline padre: ${PARENT_PIPELINE_ID}"
+      echo "Job esperado:   ${JOB_NAME}"
       echo "=================================================="
+
+      CHILD_PIPELINE_ID=""
 
       while true; do
 
-        echo
-        echo "Consultando estado del pipeline..."
+        # ==================================================
+        # 1. BUSCAR EL CHILD PIPELINE
+        # ==================================================
 
-        # Evitamos que un error de curl mate inmediatamente al job
+        if [ -z "$CHILD_PIPELINE_ID" ]; then
+
+          echo
+          echo "Buscando child pipeline de ${PARENT_PIPELINE_ID}..."
+
+          set +e
+
+          HTTP_CODE=$(curl -k --silent \
+            --output /tmp/bridges.json \
+            --write-out "%{http_code}" \
+            --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
+            "${CI_API_V4_URL}/projects/${PROJECT_ID}/pipelines/${PARENT_PIPELINE_ID}/bridges?per_page=100")
+
+          CURL_EXIT=$?
+
+          set -e
+
+          echo "CURL EXIT CODE: ${CURL_EXIT}"
+          echo "HTTP CODE: ${HTTP_CODE}"
+
+          if [ "$CURL_EXIT" -ne 0 ]; then
+            echo "ERROR: No fue posible consultar los downstream pipelines."
+            echo "Reintentando en 15 segundos..."
+            sleep 15
+            continue
+          fi
+
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "ERROR: GitLab respondió HTTP ${HTTP_CODE}"
+            echo
+            echo "Respuesta:"
+            cat /tmp/bridges.json || true
+            echo
+            echo "Reintentando en 15 segundos..."
+            sleep 15
+            continue
+          fi
+
+          echo
+          echo "Bridges/Downstream encontrados:"
+          echo "--------------------------------------------------"
+
+          jq -r '
+            .[] |
+            "\(.id) | \(.name) | status=\(.status) | child=\(.downstream_pipeline.id // "N/A")"
+          ' /tmp/bridges.json || true
+
+          echo "--------------------------------------------------"
+
+          CHILD_PIPELINE_ID=$(jq -r '
+            .[]
+            | select(.downstream_pipeline != null)
+            | .downstream_pipeline.id
+          ' /tmp/bridges.json | head -1)
+
+          if [ -z "$CHILD_PIPELINE_ID" ] || [ "$CHILD_PIPELINE_ID" = "null" ]; then
+            echo
+            echo "Todavía no existe un child pipeline."
+            echo "Reintentando en 15 segundos..."
+            sleep 15
+            continue
+          fi
+
+          echo
+          echo "=================================================="
+          echo "Child pipeline encontrado: ${CHILD_PIPELINE_ID}"
+          echo "=================================================="
+
+        fi
+
+        # ==================================================
+        # 2. CONSULTAR JOBS DEL CHILD PIPELINE
+        # ==================================================
+
+        echo
+        echo "Consultando jobs del child pipeline ${CHILD_PIPELINE_ID}..."
+
         set +e
 
         HTTP_CODE=$(curl -k --silent \
           --output /tmp/jobs.json \
           --write-out "%{http_code}" \
           --header "PRIVATE-TOKEN: ${ACCESS_TOKEN}" \
-          "${CI_API_V4_URL}/projects/${PROJECT_ID}/pipelines/${PIPELINE_ID}/jobs?per_page=100")
+          "${CI_API_V4_URL}/projects/${PROJECT_ID}/pipelines/${CHILD_PIPELINE_ID}/jobs?per_page=100")
 
         CURL_EXIT=$?
 
@@ -43,23 +122,16 @@ proyecto-a:
         echo "CURL EXIT CODE: ${CURL_EXIT}"
         echo "HTTP CODE: ${HTTP_CODE}"
 
-        # ============================================
-        # Error ejecutando curl
-        # ============================================
         if [ "$CURL_EXIT" -ne 0 ]; then
-          echo "ERROR: No fue posible consultar GitLab."
+          echo "ERROR: No fue posible consultar los jobs."
           echo "Reintentando en 15 segundos..."
           sleep 15
           continue
         fi
 
-        # ============================================
-        # GitLab respondió algo diferente de HTTP 200
-        # ============================================
         if [ "$HTTP_CODE" != "200" ]; then
           echo "ERROR: GitLab respondió HTTP ${HTTP_CODE}"
           echo
-          echo "Respuesta:"
           cat /tmp/jobs.json || true
           echo
           echo "Reintentando en 15 segundos..."
@@ -67,30 +139,24 @@ proyecto-a:
           continue
         fi
 
-        echo "Consulta realizada correctamente."
+        # ==================================================
+        # 3. MOSTRAR JOBS ENCONTRADOS
+        # ==================================================
+
         echo
-
-        # ============================================
-        # MOSTRAR JOBS DEL PIPELINE
-        # Esto nos ayudará a comprobar que el job
-        # realmente pertenece a este pipeline.
-        # ============================================
-
-        echo "Jobs encontrados en el pipeline:"
+        echo "Jobs encontrados:"
         echo "--------------------------------------------------"
 
-        jq -r \
-          '.[] | "\(.id) | \(.name) | \(.status)"' \
-          /tmp/jobs.json || true
+        jq -r '
+          .[] |
+          "\(.id) | \(.name) | \(.status)"
+        ' /tmp/jobs.json || true
 
         echo "--------------------------------------------------"
-        echo
 
-        # ============================================
-        # Buscar el job solicitado
-        # ============================================
-
-        set +e
+        # ==================================================
+        # 4. BUSCAR EL JOB
+        # ==================================================
 
         STATUS=$(jq -r \
           --arg JOB "$JOB_NAME" \
@@ -98,122 +164,97 @@ proyecto-a:
           /tmp/jobs.json \
           | head -1)
 
-        JQ_EXIT=$?
-
-        set -e
-
-        # ============================================
-        # Error procesando JSON
-        # ============================================
-
-        if [ "$JQ_EXIT" -ne 0 ]; then
-          echo "ERROR: No se pudo procesar la respuesta con jq."
-          echo
-          echo "Respuesta recibida:"
-          cat /tmp/jobs.json || true
-          exit 1
-        fi
-
-        # ============================================
-        # Job todavía no encontrado
-        # ============================================
-
         if [ -z "$STATUS" ] || [ "$STATUS" = "null" ]; then
-          echo "El job '${JOB_NAME}' no aparece en el pipeline ${PIPELINE_ID}."
+
           echo
-          echo "Puede que:"
-          echo "- todavía no haya sido creado"
-          echo "- tenga otro nombre"
-          echo "- pertenezca a otro pipeline"
-          echo "- pertenezca a un child pipeline"
-          echo
+          echo "El job '${JOB_NAME}' todavía no aparece."
           echo "Reintentando en 15 segundos..."
 
           sleep 15
           continue
+
         fi
 
-        # ============================================
-        # Job encontrado
-        # ============================================
+        # ==================================================
+        # 5. EVALUAR ESTADO
+        # ==================================================
 
-        echo "Job encontrado."
+        echo
+        echo "=================================================="
         echo "Job:    ${JOB_NAME}"
         echo "Estado: ${STATUS}"
-        echo
+        echo "=================================================="
 
         case "$STATUS" in
 
           success)
-            echo "=================================================="
+            echo
             echo "${JOB_NAME} terminó correctamente."
-            echo "=================================================="
             exit 0
             ;;
 
           failed)
-            echo "=================================================="
+            echo
             echo "${JOB_NAME} terminó con ERROR."
-            echo "=================================================="
             exit 1
             ;;
 
           canceled)
-            echo "=================================================="
+            echo
             echo "${JOB_NAME} fue CANCELADO."
-            echo "=================================================="
             exit 1
             ;;
 
           skipped)
-            echo "=================================================="
+            echo
             echo "${JOB_NAME} fue OMITIDO."
-            echo "=================================================="
             exit 1
             ;;
 
           running)
+            echo
             echo "${JOB_NAME} continúa ejecutándose..."
-            echo "Esperando 15 segundos..."
             ;;
 
           pending)
+            echo
             echo "${JOB_NAME} está pendiente..."
-            echo "Esperando 15 segundos..."
             ;;
 
           created)
-            echo "${JOB_NAME} fue creado pero todavía no inicia..."
-            echo "Esperando 15 segundos..."
+            echo
+            echo "${JOB_NAME} todavía no inicia..."
             ;;
 
           preparing)
+            echo
             echo "${JOB_NAME} se está preparando..."
-            echo "Esperando 15 segundos..."
             ;;
 
           waiting_for_resource)
+            echo
             echo "${JOB_NAME} está esperando recursos..."
-            echo "Esperando 15 segundos..."
             ;;
 
           scheduled)
+            echo
             echo "${JOB_NAME} está programado..."
-            echo "Esperando 15 segundos..."
             ;;
 
           manual)
+            echo
             echo "${JOB_NAME} está esperando ejecución manual..."
-            echo "Esperando 15 segundos..."
             ;;
 
           *)
+            echo
             echo "Estado no contemplado: ${STATUS}"
             echo "Continuamos esperando..."
             ;;
 
         esac
 
+        echo "Esperando 15 segundos..."
         sleep 15
 
       done
