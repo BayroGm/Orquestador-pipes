@@ -4,11 +4,11 @@ default:
     name: quay.ocp.banorte.com/base/helm:git
 
 stages:
-  - prepare
-  - launch
-  - tracking-plan
-  - tracking
-  - promote
+  - build
+  - run
+  - merge
+  - reports
+  - deploy-monitor
 
 variables:
   ORCH_INPUT:
@@ -32,13 +32,12 @@ variables:
 
   GIT_SSL_NO_VERIFY: "true"
 
-# ═════════════════════════════════════════
-# 1. PREPARE
-#    Valida el input y prepara los datos de ejecucion
-# ═════════════════════════════════════════
+# ─────────────────────────────────────────
+# STAGE: build
+# ─────────────────────────────────────────
 
 validate-input:
-  stage: prepare
+  stage: build
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       when: never
@@ -48,7 +47,7 @@ validate-input:
     - python3 scripts/validar_input.py
 
 sync-config:
-  stage: prepare
+  stage: build
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       when: never
@@ -56,8 +55,8 @@ sync-config:
   script:
     - echo "si"
 
-build-execution-data:
-  stage: prepare
+build:
+  stage: build
   needs:
     - job: sync-config
   rules:
@@ -67,11 +66,11 @@ build-execution-data:
   script:
     - python3 scripts/build_datos_por_ids.py
 
-generate-launch-pipeline:
-  stage: prepare
+generate-run-job:
+  stage: build
   when: manual
   needs:
-    - job: build-execution-data
+    - job: build
     - job: validate-input
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
@@ -85,17 +84,14 @@ generate-launch-pipeline:
       - production-child.yml
     expire_in: 1 hour
 
-# ═════════════════════════════════════════
-# 2. LAUNCH
-#    Lanza los despliegues de los proyectos
-#    - dev / qa : child con run-{rama}-environment y rerun-pendings
-#    - main     : child de produccion (sala A / sala B)
-# ═════════════════════════════════════════
+# ─────────────────────────────────────────
+# STAGE: run
+# ─────────────────────────────────────────
 
-launch-environment:
-  stage: launch
+trigger-run-environment:
+  stage: run
   needs:
-    - job: generate-launch-pipeline
+    - job: generate-run-job
       artifacts: true
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
@@ -108,13 +104,13 @@ launch-environment:
   trigger:
     include:
       - artifact: run-child.yml
-        job: generate-launch-pipeline
+        job: generate-run-job
     strategy: depend
 
-launch-production:
-  stage: launch
+trigger-production:
+  stage: run
   needs:
-    - job: generate-launch-pipeline
+    - job: generate-run-job
       artifacts: true
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
@@ -125,19 +121,36 @@ launch-production:
   trigger:
     include:
       - artifact: production-child.yml
-        job: generate-launch-pipeline
+        job: generate-run-job
     strategy: depend
 
-# ═════════════════════════════════════════
-# 3. TRACKING
-#    Un job por cada deploy-* de cada proyecto, con el nombre
-#    <proyecto>-<deploy sin prefijo>  (ej. prueba1-dev-1-gcp)
-# ═════════════════════════════════════════
+# ─────────────────────────────────────────
+# STAGE: merge
+# ─────────────────────────────────────────
 
-plan-deploy-tracking:
-  stage: tracking-plan
+create-merge:
+  stage: merge
   needs:
-    - job: launch-environment
+    - job: trigger-run-environment
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "qa"'
+      when: on_success
+    - when: never
+  script:
+    - python3 --version
+    - python3 scripts/crear_merge_request.py
+
+# ─────────────────────────────────────────
+# MONITOR DE DESPLIEGUES
+# Un job monitor por cada deploy-* de cada proyecto
+# ─────────────────────────────────────────
+
+generate-deploy-monitors:
+  stage: reports
+  needs:
+    - job: trigger-run-environment
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       when: never
@@ -148,7 +161,6 @@ plan-deploy-tracking:
     TARGET_BRANCH: $CI_COMMIT_BRANCH
     DEPLOY_PREFIX: "deploy-"
     DISCOVERY_TIMEOUT: "1800"
-    MONITOR_STAGE: "tracking"
     MONITOR_IMAGE: "quay.ocp.banorte.com/base/helm:git"
     WAIT_SCRIPT: "scripts/esperar_deploy_job.py"
   script:
@@ -159,10 +171,10 @@ plan-deploy-tracking:
     when: always
     expire_in: 7 days
 
-run-deploy-tracking:
-  stage: tracking
+trigger-deploy-monitors:
+  stage: deploy-monitor
   needs:
-    - job: plan-deploy-tracking
+    - job: generate-deploy-monitors
       artifacts: true
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
@@ -173,27 +185,5 @@ run-deploy-tracking:
   trigger:
     include:
       - artifact: deploy-monitors.yml
-        job: plan-deploy-tracking
+        job: generate-deploy-monitors
     strategy: depend
-
-# ═════════════════════════════════════════
-# 4. PROMOTE
-#    Crea el MR a la siguiente rama (dev -> qa, qa -> main) solo si
-#    el lanzamiento y TODOS los deploys terminaron bien.
-#    El MR no se mergea solo: el merge habilita la siguiente rama.
-# ═════════════════════════════════════════
-
-create-promotion-mr:
-  stage: promote
-  needs:
-    - job: launch-environment
-    - job: run-deploy-tracking
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: never
-    - if: '$CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "qa"'
-      when: on_success
-    - when: never
-  script:
-    - python3 --version
-    - python3 scripts/crear_merge_request.py

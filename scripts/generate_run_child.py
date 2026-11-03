@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
 """
 Genera run-child.yml con los jobs:
-  - run-{rama}-environment  (lanza los despliegues de los proyectos)
-  - rerun-pendings          (manual, re-ejecuta los pipelines pendientes)
-En rama dev/qa:
-  - Si NO hay MR abierto con la rama como source -> run-{rama}-environment + rerun-pendings
-  - Si SI hay MR abierto con la rama como source -> solo rerun-pendings (manual)
+  - run-{rama}-environment  (on_success)
+  - rerun-pendings          (manual, depende del anterior)
+  - report-creates          (manual, depende de run)
+  - reports-status          (manual, depende de run)
+
+En rama dev:
+  - Si NO hay MR abierto con dev como source -> 4 jobs completos (igual que otras ramas)
+  - Si SI hay MR abierto con dev como source -> solo reports-status (automatico) y rerun-pendings (manual)
+
 En rama main:
   - Genera adicionalmente el child pipeline de produccion (production-child.yml)
   - El child de produccion contiene trigger-sala-a y trigger-sala-b
   - Sala A: jobs deploy-prd* que NO terminan en 'b'
   - Sala B: jobs deploy-prd* que terminan en 'b'
-
-El seguimiento de los despliegues (tracking) ya no vive aqui: lo genera el
-pipeline principal con plan-deploy-tracking / run-deploy-tracking.
 """
+
 import json
 import os
 import ssl
@@ -22,12 +24,15 @@ import sys
 import urllib.parse
 import urllib.request
 import urllib.error
+
 from validar_input import parse_input
+
 
 CI_COMMIT_BRANCH = os.getenv("CI_COMMIT_BRANCH", "").strip()
 CI_PROJECT_ID = os.getenv("CI_PROJECT_ID", "").strip()
 CI_API_V4_URL = os.getenv("CI_API_V4_URL", "").strip().rstrip("/")
 ACCESS_TOKEN = os.getenv("ACCESS_TOKEN", "").strip()
+
 DATA_PROJECT_ID = os.getenv("DATA_PROJECT_ID", "7126").strip()
 DATA_PROJECT_BRANCH = os.getenv("DATA_PROJECT_BRANCH", "main").strip()
 GROUP_ID_SEARCH = os.getenv("GROUP_ID_SEARCH", "480").strip()
@@ -36,8 +41,8 @@ DATOS_EJECUCION_FILE = os.getenv("DATOS_EJECUCION_FILE", "datos_ejecucion.json")
 PENDIENTES_DIR = os.getenv("PENDIENTES_DIR", "pendientes").strip()
 REPORTES_DIR = os.getenv("REPORTES_DIR", "reportes").strip()
 IMAGE = os.getenv("CI_JOB_IMAGE", "quay.ocp.banorte.com/base/helm:git").strip()
-OUTPUT_FILE = "run-child.yml"
 
+OUTPUT_FILE = "run-child.yml"
 # IDs de proyecto (CSV) tomados del input JSON (ORCH_INPUT). Se llena en main().
 ORCH_ID_PROYECTOS = ""
 PRODUCTION_CHILD_FILE = "production-child.yml"
@@ -73,12 +78,15 @@ def _build_full_content(job_name, pendientes_file, reportes_dir_branch):
     return f"""# Child pipeline generado dinamicamente
 # Rama    : {CI_COMMIT_BRANCH}
 # Job run : {job_name}
+
 stages:
   - run
+  - reports
 
 # ─────────────────────────────────────────
 # STAGE: run
 # ─────────────────────────────────────────
+
 {job_name}:
   stage: run
   image:
@@ -124,26 +132,63 @@ rerun-pendings:
     - python3 --version
     - git --version
     - python3 scripts/reejecutar_pipelines_pendientes.py
-"""
-
-
-def _build_reduced_content(pendientes_file):
-    # allow_failure: true => el child termina en verde aunque rerun-pendings no se ejecute
-    return f"""# Child pipeline generado dinamicamente
-# Rama    : {CI_COMMIT_BRANCH}
-# Modo    : reducido (MR activo - solo rerun-pendings)
-stages:
-  - run
 
 # ─────────────────────────────────────────
-# STAGE: run
+# STAGE: reports
 # ─────────────────────────────────────────
-rerun-pendings:
-  stage: run
+
+export-pipelines:
+  stage: reports
   image:
     name: {IMAGE}
-  when: manual
+  needs:
+    - job: {job_name}
+  when: on_success
   allow_failure: true
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    TARGET_BRANCH: "{CI_COMMIT_BRANCH}"
+    GIT_SSL_NO_VERIFY: "true"
+  script:
+    - python3 --version
+    - python3 scripts/exportar_pipelines_json.py
+  artifacts:
+    name: "pipelines-creados-{job_name}-$CI_PIPELINE_ID"
+    paths:
+      - pipelines_creados.json
+    when: always
+    expire_in: 30 days
+
+report-creates:
+  stage: reports
+  image:
+    name: {IMAGE}
+  needs:
+    - job: {job_name}
+  when: manual
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    REPORTES_DIR: "{reportes_dir_branch}"
+    GIT_SSL_NO_VERIFY: "true"
+  script:
+    - python3 --version
+    - git --version
+    - python3 scripts/reporte_ejecucion_ambientes_prev.py
+
+reports-status:
+  stage: reports
+  image:
+    name: {IMAGE}
+  needs:
+    - job: {job_name}
+  when: manual
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
     ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
@@ -151,11 +196,11 @@ rerun-pendings:
     DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
     DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
     PENDIENTES_FILE: "{pendientes_file}"
+    REPORTES_DIR: "{reportes_dir_branch}"
+    TARGET_BRANCH: "{CI_COMMIT_BRANCH}"
     GIT_SSL_NO_VERIFY: "true"
   script:
-    - python3 --version
-    - git --version
-    - python3 scripts/reejecutar_pipelines_pendientes.py
+    - python3 scripts/generar_reporte_status.py
 """
 
 
@@ -163,6 +208,7 @@ rerun-pendings:
 # PRODUCCION: generacion del child pipeline
 # Solo se ejecuta cuando CI_COMMIT_BRANCH == "main"
 # ─────────────────────────────────────────
+
 def _build_production_child(pendientes_file, reportes_dir_branch):
     """
     Genera production-child.yml con:
@@ -173,6 +219,7 @@ def _build_production_child(pendientes_file, reportes_dir_branch):
     return f"""# Child pipeline de PRODUCCION generado dinamicamente
 # Rama    : {CI_COMMIT_BRANCH}
 # Solo disponible cuando CI_COMMIT_BRANCH == main
+
 stages:
   - salas
   - reports
@@ -183,6 +230,7 @@ stages:
 # El script descubre dinamicamente los jobs deploy-prd* via API
 # y clasifica: sin sufijo 'b' -> Sala A, con sufijo 'b' -> Sala B
 # ─────────────────────────────────────────
+
 trigger-sala-a:
   stage: salas
   image:
@@ -228,6 +276,7 @@ trigger-sala-b:
 # ─────────────────────────────────────────
 # STAGE: reports
 # ─────────────────────────────────────────
+
 reports-status-prod:
   stage: reports
   image:
@@ -260,8 +309,8 @@ def main():
     global ORCH_ID_PROYECTOS
     ids = parse_input()
     ORCH_ID_PROYECTOS = ",".join(str(i) for i in ids)
-    job_name = f"run-{CI_COMMIT_BRANCH}-environment"
 
+    job_name = f"run-{CI_COMMIT_BRANCH}-environment"
     print("====================================")
     print("Generando child pipeline")
     print("====================================")
@@ -269,7 +318,6 @@ def main():
     print(f"Nombre job  : {job_name}")
     print(f"Archivo     : {OUTPUT_FILE}")
     print(f"Proyectos   : {len(ids)} -> {ORCH_ID_PROYECTOS}")
-
     # Ruta del archivo de pendientes especifica para esta rama
     pendientes_file = f"{PENDIENTES_DIR}/{CI_COMMIT_BRANCH}/ejecuciones_pendientes.json"
     # Directorio de reportes especifico para esta rama
@@ -294,9 +342,64 @@ def main():
     if CI_COMMIT_BRANCH in ("dev", "qa"):
         mr_activo = has_open_mr(CI_PROJECT_ID, CI_COMMIT_BRANCH)
         print(f"MR activo   : {'SI' if mr_activo else 'NO'}")
+
         if mr_activo:
             print("Modo        : reducido (hay MR activo)")
-            content = _build_reduced_content(pendientes_file)
+            content = f"""# Child pipeline generado dinamicamente
+# Rama    : {CI_COMMIT_BRANCH}
+# Modo    : reducido (MR activo - solo reports-status y rerun-pendings)
+
+stages:
+  - reports
+  - run
+
+# ─────────────────────────────────────────
+# STAGE: reports
+# ─────────────────────────────────────────
+
+reports-status:
+  stage: reports
+  image:
+    name: {IMAGE}
+  when: on_success
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    PENDIENTES_FILE: "{pendientes_file}"
+    REPORTES_DIR: "{reportes_dir_branch}"
+    TARGET_BRANCH: "{CI_COMMIT_BRANCH}"
+    GIT_SSL_NO_VERIFY: "true"
+    FAIL_ON_PENDING: "false"
+  script:
+    - python3 scripts/generar_reporte_status.py
+
+# ─────────────────────────────────────────
+# STAGE: run
+# ─────────────────────────────────────────
+
+rerun-pendings:
+  stage: run
+  image:
+    name: {IMAGE}
+  needs:
+    - job: reports-status
+  when: manual
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    PENDIENTES_FILE: "{pendientes_file}"
+    GIT_SSL_NO_VERIFY: "true"
+  script:
+    - python3 --version
+    - git --version
+    - python3 scripts/reejecutar_pipelines_pendientes.py
+"""
         else:
             print("Modo        : completo (sin MR activo)")
             content = _build_full_content(job_name, pendientes_file, reportes_dir_branch)
