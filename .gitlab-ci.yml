@@ -1,14 +1,11 @@
-default:
+default: 
   tags: ["qro"]
-  image:
-    name: quay.ocp.banorte.com/base/helm:git
 
 stages:
   - build
   - run
   - merge
-  - reports
-  - deploy-monitor
+
 
 variables:
   ORCH_INPUT:
@@ -36,8 +33,12 @@ variables:
 # STAGE: build
 # ─────────────────────────────────────────
 
+
+
 validate-input:
   stage: build
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       when: never
@@ -45,18 +46,24 @@ validate-input:
   script:
     - python3 --version
     - python3 scripts/validar_input.py
-
 sync-config:
   stage: build
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       when: never
     - when: always
   script:
+    # - python3 --version
+    # - git --version
+    # - python3 scripts/find_leaf_projects.py
     - echo "si"
 
 build:
   stage: build
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
   needs:
     - job: sync-config
   rules:
@@ -64,11 +71,16 @@ build:
       when: never
     - when: always
   script:
+    # - python3 --version
+    # - git --version
+    # - python3 scripts/build_datos_ejecucion.py
     - python3 scripts/build_datos_por_ids.py
 
 generate-run-job:
   stage: build
   when: manual
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
   needs:
     - job: build
     - job: validate-input
@@ -86,6 +98,11 @@ generate-run-job:
 
 # ─────────────────────────────────────────
 # STAGE: run
+# Lanza el child pipeline que contiene:
+#   - run-{rama}-environment  (automatico/manual segun rama)
+#   - rerun-pendings          (manual)
+#   - report-creates          (manual)
+#   - reports-status          (manual)
 # ─────────────────────────────────────────
 
 trigger-run-environment:
@@ -107,6 +124,15 @@ trigger-run-environment:
         job: generate-run-job
     strategy: depend
 
+# ─────────────────────────────────────────
+# STAGE: run (PRODUCCION)
+# Solo disponible en rama main.
+# Lanza el child pipeline de produccion que contiene:
+#   - trigger-sala-a  (manual)
+#   - trigger-sala-b  (manual)
+#   - reports-status-prod (manual)
+# ─────────────────────────────────────────
+
 trigger-production:
   stage: run
   needs:
@@ -126,10 +152,15 @@ trigger-production:
 
 # ─────────────────────────────────────────
 # STAGE: merge
+# Al terminar bien el pipeline de la rama, crea el MR a la siguiente:
+#   dev -> qa    qa -> main
+# El MR no se mergea solo: el merge habilita la siguiente rama.
 # ─────────────────────────────────────────
 
 create-merge:
   stage: merge
+  image:
+    name: quay.ocp.banorte.com/base/helm:git
   needs:
     - job: trigger-run-environment
   rules:
@@ -141,49 +172,3 @@ create-merge:
   script:
     - python3 --version
     - python3 scripts/crear_merge_request.py
-
-# ─────────────────────────────────────────
-# MONITOR DE DESPLIEGUES
-# Un job monitor por cada deploy-* de cada proyecto
-# ─────────────────────────────────────────
-
-generate-deploy-monitors:
-  stage: reports
-  needs:
-    - job: trigger-run-environment
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: never
-    - if: '$CI_COMMIT_BRANCH == "main"'
-      when: never
-    - when: on_success
-  variables:
-    TARGET_BRANCH: $CI_COMMIT_BRANCH
-    DEPLOY_PREFIX: "deploy-"
-    DISCOVERY_TIMEOUT: "1800"
-    MONITOR_IMAGE: "quay.ocp.banorte.com/base/helm:git"
-    WAIT_SCRIPT: "scripts/esperar_deploy_job.py"
-  script:
-    - python3 scripts/generar_monitores_deploy.py
-  artifacts:
-    paths:
-      - deploy-monitors.yml
-    when: always
-    expire_in: 7 days
-
-trigger-deploy-monitors:
-  stage: deploy-monitor
-  needs:
-    - job: generate-deploy-monitors
-      artifacts: true
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: never
-    - if: '$CI_COMMIT_BRANCH == "main"'
-      when: never
-    - when: on_success
-  trigger:
-    include:
-      - artifact: deploy-monitors.yml
-        job: generate-deploy-monitors
-    strategy: depend
