@@ -6,9 +6,6 @@ default:
 stages:
   - prepare
   - launch
-  - tracking-plan
-  - tracking
-  - promote
 
 variables:
   ORCH_INPUT:
@@ -87,9 +84,9 @@ generate-launch-pipeline:
 
 # ═════════════════════════════════════════
 # 2. LAUNCH
-#    Lanza los despliegues de los proyectos
-#    - dev / qa : child con run-{rama}-environment y rerun-pendings
-#    - main     : child de produccion (sala A / sala B)
+#    dev / qa : child con el lanzamiento, el seguimiento de los
+#               despliegues y la creacion del MR de promocion
+#    main     : child de produccion (sala A / sala B)
 # ═════════════════════════════════════════
 
 launch-environment:
@@ -110,6 +107,9 @@ launch-environment:
       - artifact: run-child.yml
         job: generate-launch-pipeline
     strategy: depend
+    forward:
+      yaml_variables: true
+      pipeline_variables: true
 
 launch-production:
   stage: launch
@@ -127,73 +127,6 @@ launch-production:
       - artifact: production-child.yml
         job: generate-launch-pipeline
     strategy: depend
-
-# ═════════════════════════════════════════
-# 3. TRACKING
-#    Un job por cada deploy-* de cada proyecto, con el nombre
-#    <proyecto>-<deploy sin prefijo>  (ej. prueba1-dev-1-gcp)
-# ═════════════════════════════════════════
-
-plan-deploy-tracking:
-  stage: tracking-plan
-  needs:
-    - job: launch-environment
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: never
-    - if: '$CI_COMMIT_BRANCH == "main"'
-      when: never
-    - when: on_success
-  variables:
-    TARGET_BRANCH: $CI_COMMIT_BRANCH
-    DEPLOY_PREFIX: "deploy-"
-    DISCOVERY_TIMEOUT: "1800"
-    MONITOR_STAGE: "tracking"
-    MONITOR_IMAGE: "quay.ocp.banorte.com/base/helm:git"
-    WAIT_SCRIPT: "scripts/esperar_deploy_job.py"
-  script:
-    - python3 scripts/generar_monitores_deploy.py
-  artifacts:
-    paths:
-      - deploy-monitors.yml
-    when: always
-    expire_in: 7 days
-
-run-deploy-tracking:
-  stage: tracking
-  needs:
-    - job: plan-deploy-tracking
-      artifacts: true
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: never
-    - if: '$CI_COMMIT_BRANCH == "main"'
-      when: never
-    - when: on_success
-  trigger:
-    include:
-      - artifact: deploy-monitors.yml
-        job: plan-deploy-tracking
-    strategy: depend
-
-# ═════════════════════════════════════════
-# 4. PROMOTE
-#    Crea el MR a la siguiente rama (dev -> qa, qa -> main) solo si
-#    el lanzamiento y TODOS los deploys terminaron bien.
-#    El MR no se mergea solo: el merge habilita la siguiente rama.
-# ═════════════════════════════════════════
-
-create-promotion-mr:
-  stage: promote
-  needs:
-    - job: launch-environment
-    - job: run-deploy-tracking
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: never
-    - if: '$CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "qa"'
-      when: on_success
-    - when: never
-  script:
-    - python3 --version
-    - python3 scripts/crear_merge_request.py
+    forward:
+      yaml_variables: true
+      pipeline_variables: true
