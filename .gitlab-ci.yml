@@ -6,9 +6,9 @@ default:
 stages:
   - build
   - run
-  - merge
   - reports
   - deploy-monitor
+  - merge
 
 variables:
   ORCH_INPUT:
@@ -86,6 +86,11 @@ generate-run-job:
 
 # ─────────────────────────────────────────
 # STAGE: run
+# Lanza el child pipeline que contiene:
+#   - run-{rama}-environment  (automatico/manual segun rama)
+#   - rerun-pendings          (manual)
+#   - report-creates          (manual)
+#   - reports-status          (manual)
 # ─────────────────────────────────────────
 
 trigger-run-environment:
@@ -107,6 +112,11 @@ trigger-run-environment:
         job: generate-run-job
     strategy: depend
 
+# ─────────────────────────────────────────
+# STAGE: run (PRODUCCION)
+# Solo disponible en rama main.
+# ─────────────────────────────────────────
+
 trigger-production:
   stage: run
   needs:
@@ -125,26 +135,9 @@ trigger-production:
     strategy: depend
 
 # ─────────────────────────────────────────
-# STAGE: merge
-# ─────────────────────────────────────────
-
-create-merge:
-  stage: merge
-  needs:
-    - job: trigger-run-environment
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: never
-    - if: '$CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "qa"'
-      when: on_success
-    - when: never
-  script:
-    - python3 --version
-    - python3 scripts/crear_merge_request.py
-
-# ─────────────────────────────────────────
 # MONITOR DE DESPLIEGUES
-# Un job monitor por cada deploy-* de cada proyecto
+# Un job monitor por cada deploy-* de cada proyecto.
+# Se lanza cuando termina trigger-run-environment.
 # ─────────────────────────────────────────
 
 generate-deploy-monitors:
@@ -187,3 +180,25 @@ trigger-deploy-monitors:
       - artifact: deploy-monitors.yml
         job: generate-deploy-monitors
     strategy: depend
+
+# ─────────────────────────────────────────
+# STAGE: merge
+# Crea el MR a la siguiente rama (dev -> qa, qa -> main) solo si
+# el run terminó bien y TODOS los deploys terminaron bien.
+# El MR no se mergea solo: el merge habilita la siguiente rama.
+# ─────────────────────────────────────────
+
+create-merge:
+  stage: merge
+  needs:
+    - job: trigger-run-environment
+    - job: trigger-deploy-monitors
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "qa"'
+      when: on_success
+    - when: never
+  script:
+    - python3 --version
+    - python3 scripts/crear_merge_request.py
