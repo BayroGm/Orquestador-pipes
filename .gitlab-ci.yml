@@ -34,7 +34,7 @@ variables:
 #    Valida el input y prepara los datos de ejecucion
 # ═════════════════════════════════════════
 
-validate-input:
+  Assembling:
   stage: prepare
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
@@ -43,28 +43,10 @@ validate-input:
   script:
     - python3 --version
     - python3 scripts/validar_input.py
-
-sync-config:
-  stage: prepare
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: never
-    - when: always
-  script:
-    - echo "si"
-
-build-execution-data:
-  stage: prepare
-  needs:
-    - job: sync-config
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: never
-    - when: always
-  script:
     - python3 scripts/build_datos_por_ids.py
+   
 
-generate-launch-pipeline:
+launch:
   stage: prepare
   when: manual
   needs:
