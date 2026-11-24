@@ -5,7 +5,7 @@ default:
 
 stages:
   - prepare
-  - launch
+  - deploy
 
 variables:
   ORCH_INPUT:
@@ -34,7 +34,7 @@ variables:
 #    Valida el input y prepara los datos de ejecucion
 # ═════════════════════════════════════════
 
-  Assembling:
+Assembling:
   stage: prepare
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
@@ -50,8 +50,7 @@ launch:
   stage: prepare
   when: manual
   needs:
-    - job: build-execution-data
-    - job: validate-input
+    - job: Assembling
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       when: never
@@ -72,9 +71,9 @@ launch:
 # ═════════════════════════════════════════
 
 launch-environment:
-  stage: launch
+  stage: deploy
   needs:
-    - job: generate-launch-pipeline
+    - job: launch
       artifacts: true
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
@@ -87,16 +86,16 @@ launch-environment:
   trigger:
     include:
       - artifact: run-child.yml
-        job: generate-launch-pipeline
+        job: launch
     strategy: depend
     forward:
       yaml_variables: true
       pipeline_variables: true
 
 launch-production:
-  stage: launch
+  stage: deploy
   needs:
-    - job: generate-launch-pipeline
+    - job: launch
       artifacts: true
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
@@ -107,7 +106,7 @@ launch-production:
   trigger:
     include:
       - artifact: production-child.yml
-        job: generate-launch-pipeline
+        job: launch
     strategy: depend
     forward:
       yaml_variables: true
