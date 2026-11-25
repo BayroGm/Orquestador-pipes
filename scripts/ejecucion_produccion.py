@@ -3,18 +3,21 @@
 ejecucion_produccion.py
 
 Ejecuta despliegues productivos para una sala especifica (A o B).
+El mismo job manual (trigger-sala-a / trigger-sala-b) dispara el deploy
+y lo monitorea hasta que termina.
 
 Flujo:
   1. Clona el repositorio de datos (DATA_PROJECT_ID).
   2. Lee datos_ejecucion.json -> seccion 'main'.
   3. Para cada proyecto en la sala indicada:
-     a. Consulta via API los jobs del ultimo pipeline en rama 'main'.
-     b. Detecta dinamicamente jobs cuyo nombre comience con 'deploy-prd'.
-     c. Clasifica:
-        - Sala A: jobs deploy-prd* que NO terminan en 'b'  (ej: deploy-prd4, deploy-prd10)
-        - Sala B: jobs deploy-prd* que terminan en 'b'     (ej: deploy-prd4b, deploy-prd10b)
-     d. Ejecuta (play) el job detectado via API.
-     e. Registra en datos_ejecucion.json:
+     a. CREA un pipeline nuevo en la rama 'main' del proyecto.
+     b. Espera a que aparezcan (y esten en 'manual') los jobs deploy-prd*
+        de la sala:
+          - Sala A: deploy-prd* que NO terminan en 'b'  (deploy-prd4, deploy-prd10)
+          - Sala B: deploy-prd* que terminan en 'b'     (deploy-prd4b, deploy-prd10b)
+     c. Ejecuta (play) cada job y lo monitorea con esperar_deploy_job.py
+        hasta SUCCESS / FAILED.
+     d. Registra en datos_ejecucion.json:
         executionId, environment, room, project, pipelineId,
         deployJob, status, startedAt, finishedAt
   4. Actualiza ejecuciones_pendientes.json con los proyectos fallidos.
@@ -31,15 +34,19 @@ Variables de entorno requeridas:
   SALA                  'A' o 'B'
   ENVIRONMENT           Nombre del ambiente (default: produccion)
   CI_PIPELINE_ID        ID del pipeline orquestador (inyectado por GitLab)
+
+Variables opcionales:
+  PIPELINE_WAIT_TIMEOUT   Segundos max. esperando los deploy-prd* (default: 1800)
+  PIPELINE_WAIT_INTERVAL  Segundos entre consultas (default: 15)
 """
 
 import json
 import os
-import re
 import ssl
 import sys
 import shutil
 import subprocess
+import time
 import urllib.parse
 import urllib.request
 import urllib.error
@@ -74,6 +81,23 @@ DEPLOY_JOB_PREFIX = "deploy-prd"
 
 # Rama de produccion en los proyectos destino
 PROD_BRANCH = "main"
+
+# Espera de los jobs deploy-prd* en el pipeline recien creado
+PIPELINE_WAIT_TIMEOUT = int(os.getenv("PIPELINE_WAIT_TIMEOUT", "1800"))
+PIPELINE_WAIT_INTERVAL = int(os.getenv("PIPELINE_WAIT_INTERVAL", "15"))
+MAX_CONSECUTIVE_ERRORS = 20
+
+# Monitor de deploy (mismo script que usa dev/qa)
+MONITOR_SCRIPT = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "esperar_deploy_job.py"
+)
+
+# Estados de job que aun no estan listos para play / aun avanzan solos
+JOB_NOT_READY = {
+    "created", "pending", "running", "preparing",
+    "waiting_for_resource", "scheduled"
+}
 
 
 # ─────────────────────────────────────────
@@ -211,46 +235,40 @@ def get_project_info(project_id):
     return gitlab_get(f"projects/{encode_gitlab_id(project_id)}")
 
 
-def get_latest_pipeline(project_id, branch):
+def get_pipeline_jobs_safe(project_id, pipeline_id):
     """
-    Retorna el pipeline mas reciente del proyecto en la rama indicada.
+    Retorna todos los jobs de un pipeline o None si GitLab fallo.
+    No termina el script ante errores transitorios (se usa en polling).
     """
-    pipelines = gitlab_get(
-        f"projects/{encode_gitlab_id(project_id)}/pipelines",
-        params={"ref": branch, "per_page": 1, "order_by": "id", "sort": "desc"},
+    items = []
+    page = 1
+    while True:
+        data = gitlab_get(
+            f"projects/{encode_gitlab_id(project_id)}/pipelines/{encode_gitlab_id(pipeline_id)}/jobs",
+            params={"per_page": 100, "page": page},
+            allow_error=True
+        )
+        if isinstance(data, dict) and data.get("_error"):
+            return None
+        if not isinstance(data, list):
+            return None
+        items.extend(data)
+        if len(data) < 100:
+            return items
+        page += 1
+
+
+def get_pipeline_status_safe(project_id, pipeline_id):
+    """
+    Retorna el status del pipeline o '' si no se pudo consultar.
+    """
+    data = gitlab_get(
+        f"projects/{encode_gitlab_id(project_id)}/pipelines/{encode_gitlab_id(pipeline_id)}",
         allow_error=True
     )
-    if not isinstance(pipelines, list) or not pipelines:
-        return None
-    return pipelines[0]
-
-
-def get_pipeline_jobs(project_id, pipeline_id):
-    """
-    Retorna todos los jobs de un pipeline (incluyendo manuales).
-    """
-    return gitlab_get_all_pages(
-        f"projects/{encode_gitlab_id(project_id)}/pipelines/{encode_gitlab_id(pipeline_id)}/jobs",
-        {"scope[]": "manual"}
-    ) + gitlab_get_all_pages(
-        f"projects/{encode_gitlab_id(project_id)}/pipelines/{encode_gitlab_id(pipeline_id)}/jobs",
-        {"scope[]": "created"}
-    ) + gitlab_get_all_pages(
-        f"projects/{encode_gitlab_id(project_id)}/pipelines/{encode_gitlab_id(pipeline_id)}/jobs",
-        {"scope[]": "success"}
-    ) + gitlab_get_all_pages(
-        f"projects/{encode_gitlab_id(project_id)}/pipelines/{encode_gitlab_id(pipeline_id)}/jobs",
-        {"scope[]": "failed"}
-    )
-
-
-def get_all_pipeline_jobs(project_id, pipeline_id):
-    """
-    Retorna todos los jobs de un pipeline sin filtro de scope.
-    """
-    return gitlab_get_all_pages(
-        f"projects/{encode_gitlab_id(project_id)}/pipelines/{encode_gitlab_id(pipeline_id)}/jobs"
-    )
+    if not isinstance(data, dict) or data.get("_error"):
+        return ""
+    return safe_string(data.get("status")).lower()
 
 
 def play_job(project_id, job_id):
@@ -262,63 +280,18 @@ def play_job(project_id, job_id):
         f"projects/{encode_gitlab_id(project_id)}/jobs/{encode_gitlab_id(job_id)}/play",
         allow_error=True
     )
-def wait_for_deploy_job(
-    project_id,
-    project_name,
-    pipeline_id,
-    job_id,
-    job_name
-):
+
+
+def create_pipeline(project_id, branch):
     """
-    Ejecuta esperar_deploy_job.py para monitorear el job
-    productivo que acabamos de disparar.
-
-    Retorna:
-      True  -> deploy termino SUCCESS
-      False -> deploy termino FAILED/CANCELED/SKIPPED
+    Crea un pipeline NUEVO en la rama indicada.
+    Retorna el pipeline creado o dict con _error.
     """
-
-    print("")
-    print("====================================")
-    print("Monitoreando despliegue")
-    print("====================================")
-    print(f"Proyecto : {project_name}")
-    print(f"Pipeline : {pipeline_id}")
-    print(f"Job      : {job_name}")
-    print(f"Job ID   : {job_id}")
-    print("")
-
-    env = os.environ.copy()
-
-    env["PROJECT_ID"] = safe_string(project_id)
-    env["PROJECT_NAME"] = safe_string(project_name)
-    env["PIPELINE_ID"] = safe_string(pipeline_id)
-    env["JOB_ID"] = safe_string(job_id)
-    env["JOB_NAME"] = safe_string(job_name)
-
-    result = subprocess.run(
-        [
-            "python3",
-            "scripts/esperar_deploy_job.py"
-        ],
-        env=env
+    return gitlab_post(
+        f"projects/{encode_gitlab_id(project_id)}/pipeline",
+        data={"ref": branch},
+        allow_error=True
     )
-
-    if result.returncode == 0:
-        print("")
-        print(
-            f"OK: deploy '{job_name}' "
-            f"termino correctamente."
-        )
-        return True
-
-    print("")
-    print(
-        f"ERROR: deploy '{job_name}' "
-        f"termino con error."
-    )
-
-    return False
 
 
 # ─────────────────────────────────────────
@@ -364,6 +337,134 @@ def find_deploy_jobs_for_sala(jobs, sala):
         if job_sala == sala:
             result.append(job)
     return result
+
+
+# ─────────────────────────────────────────
+# Espera de jobs y monitoreo del deploy
+# ─────────────────────────────────────────
+
+def wait_for_deploy_jobs(project_id, pipeline_id, sala, timeout, interval):
+    """
+    Espera a que el pipeline recien creado genere los jobs deploy-prd*
+    de la sala y que queden listos (status 'manual').
+
+    Termina cuando:
+      - existen jobs de la sala y ninguno esta pendiente de avanzar, o
+      - el pipeline llego a un estado final (failed/canceled/skipped/success), o
+      - se agota el timeout, o
+      - GitLab falla demasiadas veces seguidas.
+
+    Retorna la lista de jobs de la sala encontrados (puede ser []).
+    """
+    print("")
+    print("====================================")
+    print("Esperando jobs de produccion")
+    print("====================================")
+    print(f"Proyecto : {project_id}")
+    print(f"Pipeline : {pipeline_id}")
+    print(f"Sala     : {sala}")
+    print(f"Timeout  : {timeout}s")
+    print("")
+
+    start = time.time()
+    last_snapshot = None
+    errors = 0
+    sala_jobs = []
+
+    while True:
+        elapsed = int(time.time() - start)
+
+        jobs = get_pipeline_jobs_safe(project_id, pipeline_id)
+
+        if jobs is None:
+            errors += 1
+            print(f"WARN: no se pudo consultar jobs ({errors}/{MAX_CONSECUTIVE_ERRORS})")
+            if errors >= MAX_CONSECUTIVE_ERRORS:
+                print("ERROR: GitLab no responde, se abandona la espera.")
+                return sala_jobs
+            time.sleep(interval)
+            continue
+
+        errors = 0
+        pipeline_status = get_pipeline_status_safe(project_id, pipeline_id)
+
+        snapshot = (
+            pipeline_status,
+            tuple(sorted(
+                (safe_string(j.get("name")), safe_string(j.get("status")))
+                for j in jobs
+            ))
+        )
+        if snapshot != last_snapshot:
+            print(f"\nPipeline {pipeline_id}: {pipeline_status or 'desconocido'} (elapsed={elapsed}s)")
+            for name, status in snapshot[1]:
+                print(f"  - {name}: {status}")
+            last_snapshot = snapshot
+            sys.stdout.flush()
+
+        sala_jobs = find_deploy_jobs_for_sala(jobs, sala)
+
+        if sala_jobs:
+            not_ready = [
+                j for j in sala_jobs
+                if safe_string(j.get("status")).lower() in JOB_NOT_READY
+            ]
+            if not not_ready:
+                print(f"\nJobs de Sala {sala} listos: {len(sala_jobs)}")
+                return sala_jobs
+
+        if pipeline_status in ("failed", "canceled", "cancelled", "skipped", "success"):
+            print(f"\nPipeline {pipeline_id} termino con estado '{pipeline_status}'.")
+            return sala_jobs
+
+        if elapsed >= timeout:
+            print(
+                f"\nERROR: Timeout ({timeout}s) esperando jobs "
+                f"'{DEPLOY_JOB_PREFIX}*' de Sala {sala}"
+            )
+            return sala_jobs
+
+        time.sleep(interval)
+
+
+def wait_for_deploy_job(project_id, project_name, pipeline_id, job_id, job_name):
+    """
+    Ejecuta esperar_deploy_job.py para monitorear el job productivo
+    que acabamos de disparar.
+
+    Retorna:
+      True  -> deploy termino SUCCESS
+      False -> deploy termino FAILED/CANCELED/SKIPPED
+    """
+    print("")
+    print("====================================")
+    print("Monitoreando despliegue")
+    print("====================================")
+    print(f"Proyecto : {project_name}")
+    print(f"Pipeline : {pipeline_id}")
+    print(f"Job      : {job_name}")
+    print(f"Job ID   : {job_id}")
+    print("")
+    sys.stdout.flush()
+
+    env = os.environ.copy()
+    env["PROJECT_ID"] = safe_string(project_id)
+    env["PROJECT_NAME"] = safe_string(project_name)
+    env["PIPELINE_ID"] = safe_string(pipeline_id)
+    env["JOB_ID"] = safe_string(job_id)
+    env["JOB_NAME"] = safe_string(job_name)
+    env["PYTHONUNBUFFERED"] = "1"
+
+    result = subprocess.run([sys.executable, MONITOR_SCRIPT], env=env)
+
+    if result.returncode == 0:
+        print("")
+        print(f"OK: deploy '{job_name}' termino correctamente.")
+        return True
+
+    print("")
+    print(f"ERROR: deploy '{job_name}' termino con error.")
+    return False
 
 
 # ─────────────────────────────────────────
@@ -622,8 +723,10 @@ def commit_and_push(datos_path, pendientes_path):
 def process_project(project_entry, datos, pendientes, execution_id):
     """
     Procesa un proyecto de la seccion 'main' del datos_ejecucion.json.
-    Detecta dinamicamente los jobs deploy-prd* de la sala indicada
-    y los ejecuta via API.
+
+    1. Crea un pipeline nuevo en main.
+    2. Espera los jobs deploy-prd* de la sala.
+    3. Ejecuta cada uno y lo monitorea hasta que termine.
 
     Retorna (jobs_ejecutados, jobs_fallidos).
     """
@@ -631,7 +734,6 @@ def process_project(project_entry, datos, pendientes, execution_id):
     project_name = safe_string(
         project_entry.get("name") or project_entry.get("path") or project_id
     )
-    project_path = safe_string(project_entry.get("path") or project_name)
 
     print("")
     print("====================================")
@@ -644,49 +746,52 @@ def process_project(project_entry, datos, pendientes, execution_id):
         print("SKIP: proyecto sin ID")
         return 0, 0
 
-    # Obtener el ultimo pipeline en rama main del proyecto
-    pipeline = get_latest_pipeline(project_id, PROD_BRANCH)
+    # ── 1. Crear pipeline nuevo en main ──
+    print("")
+    print(f"Creando pipeline de produccion en rama {PROD_BRANCH}...")
 
-    if not pipeline:
-        motivo = f"No se encontro pipeline en rama {PROD_BRANCH}"
-        print(f"SKIP: {motivo}")
+    pipeline = create_pipeline(project_id, PROD_BRANCH)
+
+    if not isinstance(pipeline, dict) or pipeline.get("_error") or not pipeline.get("id"):
+        motivo = f"No se pudo crear pipeline en rama {PROD_BRANCH}"
+        print(f"ERROR: {motivo}")
         add_prod_pending(pendientes, build_prod_pending_entry(
             project_id, project_name, "", "", "", "failed", motivo
         ))
         record = build_prod_execution_record(
-            execution_id, project_name, "", "", "FAILED"
+            execution_id, project_name, "", "", "PIPELINE_CREATE_FAILED"
         )
+        record["finishedAt"] = now_iso()
         upsert_prod_execution(datos, record)
         return 0, 1
 
     pipeline_id = safe_string(pipeline.get("id"))
     pipeline_url = safe_string(pipeline.get("web_url"))
 
-    print(f"Pipeline encontrado: id={pipeline_id} url={pipeline_url}")
+    print(f"Pipeline productivo creado: id={pipeline_id} url={pipeline_url}")
 
-    # Obtener todos los jobs del pipeline
-    all_jobs = get_all_pipeline_jobs(project_id, pipeline_id)
-
-    print(f"Total jobs en pipeline: {len(all_jobs)}")
-
-    # Filtrar jobs deploy-prd* para la sala actual
-    sala_jobs = find_deploy_jobs_for_sala(all_jobs, SALA)
+    # ── 2. Esperar los deploy-prd* de la sala ──
+    sala_jobs = wait_for_deploy_jobs(
+        project_id=project_id,
+        pipeline_id=pipeline_id,
+        sala=SALA,
+        timeout=PIPELINE_WAIT_TIMEOUT,
+        interval=PIPELINE_WAIT_INTERVAL
+    )
 
     if not sala_jobs:
         motivo = (
             f"No se encontraron jobs '{DEPLOY_JOB_PREFIX}*' "
             f"para Sala {SALA} en pipeline {pipeline_id}"
         )
-        print(f"SKIP: {motivo}")
-        print("Jobs disponibles en el pipeline:")
-        for j in all_jobs:
-            print(f"  - {j.get('name')} ({j.get('status')})")
+        print(f"ERROR: {motivo}")
         add_prod_pending(pendientes, build_prod_pending_entry(
             project_id, project_name, pipeline_id, "", pipeline_url, "failed", motivo
         ))
         record = build_prod_execution_record(
             execution_id, project_name, pipeline_id, "", "NO_JOB_FOUND"
         )
+        record["finishedAt"] = now_iso()
         upsert_prod_execution(datos, record)
         return 0, 1
 
@@ -697,20 +802,21 @@ def process_project(project_entry, datos, pendientes, execution_id):
     jobs_ejecutados = 0
     jobs_fallidos = 0
 
+    # ── 3. Play + monitoreo de cada deploy ──
     for job in sala_jobs:
         job_id = safe_string(job.get("id"))
         job_name = safe_string(job.get("name"))
         job_status = safe_string(job.get("status"))
         job_url = safe_string(job.get("web_url"))
 
-        print(f"")
+        print("")
         print(f"Ejecutando job: {job_name} (id={job_id}, status_actual={job_status})")
 
-        # Solo ejecutar si el job esta en estado manual o created
-        if job_status not in ("manual", "created", "skipped"):
+        # Solo se puede hacer play a jobs en estado manual
+        if job_status != "manual":
             print(
                 f"INFO: job '{job_name}' tiene status '{job_status}'. "
-                f"Se registra el estado actual sin re-ejecutar."
+                f"Se registra el estado actual sin ejecutar."
             )
             record = build_prod_execution_record(
                 execution_id, project_name, pipeline_id, job_name,
@@ -726,7 +832,7 @@ def process_project(project_entry, datos, pendientes, execution_id):
                 add_prod_pending(pendientes, build_prod_pending_entry(
                     project_id, project_name, pipeline_id, job_name,
                     job_url, job_status,
-                    f"Job en estado {job_status}, no se re-ejecuto"
+                    f"Job en estado {job_status}, no se pudo ejecutar"
                 ))
             continue
 
@@ -748,91 +854,52 @@ def process_project(project_entry, datos, pendientes, execution_id):
                 project_id, project_name, pipeline_id, job_name,
                 job_url, "failed", motivo
             ))
-        else:
-            new_status = safe_string(
-                play_response.get("status", "running")
-            )
+            continue
 
-            played_job_id = safe_string(
-                play_response.get("id") or job_id
-            )
+        new_status = safe_string(play_response.get("status", "running"))
+        played_job_id = safe_string(play_response.get("id") or job_id)
 
-            print(
-                f"OK: job '{job_name}' ejecutado. "
-                f"Nuevo status: {new_status}"
-            )
+        print(f"OK: job '{job_name}' ejecutado. Nuevo status: {new_status}")
 
-            # Registrar inicialmente el deploy como RUNNING
+        # Registrar inicio del deploy
+        record = build_prod_execution_record(
+            execution_id, project_name, pipeline_id, job_name,
+            new_status.upper()
+        )
+        upsert_prod_execution(datos, record)
+
+        # Monitorear hasta que termine
+        deploy_success = wait_for_deploy_job(
+            project_id=project_id,
+            project_name=project_name,
+            pipeline_id=pipeline_id,
+            job_id=played_job_id,
+            job_name=job_name
+        )
+
+        if deploy_success:
+            jobs_ejecutados += 1
+
             record = build_prod_execution_record(
-                execution_id,
-                project_name,
-                pipeline_id,
-                job_name,
-                new_status.upper()
+                execution_id, project_name, pipeline_id, job_name, "SUCCESS"
             )
-
+            record["finishedAt"] = now_iso()
             upsert_prod_execution(datos, record)
 
-            # ─────────────────────────────────────
-            # MONITOREAR EL DEPLOY HASTA TERMINAR
-            # ─────────────────────────────────────
+        else:
+            jobs_fallidos += 1
 
-            deploy_success = wait_for_deploy_job(
-                project_id=project_id,
-                project_name=project_name,
-                pipeline_id=pipeline_id,
-                job_id=played_job_id,
-                job_name=job_name
+            record = build_prod_execution_record(
+                execution_id, project_name, pipeline_id, job_name, "FAILED"
             )
+            record["finishedAt"] = now_iso()
+            upsert_prod_execution(datos, record)
 
-            if deploy_success:
-                jobs_ejecutados += 1
-
-                record = build_prod_execution_record(
-                    execution_id,
-                    project_name,
-                    pipeline_id,
-                    job_name,
-                    "SUCCESS"
-                )
-
-                record["finishedAt"] = now_iso()
-
-                upsert_prod_execution(
-                    datos,
-                    record
-                )
-
-            else:
-                jobs_fallidos += 1
-
-                record = build_prod_execution_record(
-                    execution_id,
-                    project_name,
-                    pipeline_id,
-                    job_name,
-                    "FAILED"
-                )
-
-                record["finishedAt"] = now_iso()
-
-                upsert_prod_execution(
-                    datos,
-                    record
-                )
-
-                add_prod_pending(
-                    pendientes,
-                    build_prod_pending_entry(
-                        project_id,
-                        project_name,
-                        pipeline_id,
-                        job_name,
-                        job_url,
-                        "failed",
-                        "El deploy termino con error durante el monitoreo"
-                    )
-                )
+            add_prod_pending(pendientes, build_prod_pending_entry(
+                project_id, project_name, pipeline_id, job_name,
+                job_url, "failed",
+                "El deploy termino con error durante el monitoreo"
+            ))
 
     return jobs_ejecutados, jobs_fallidos
 
@@ -880,6 +947,11 @@ def main():
     print(f"DEPLOY_JOB_PREFIX  : {DEPLOY_JOB_PREFIX}")
     print(f"ORCH_ID_PROYECTOS  : {','.join(sorted(ORCH_ID_PROYECTOS)) or '(todos)'}")
     print(f"PROD_BRANCH        : {PROD_BRANCH}")
+    print(f"WAIT TIMEOUT/INTERV: {PIPELINE_WAIT_TIMEOUT}s / {PIPELINE_WAIT_INTERVAL}s")
+    print(f"MONITOR_SCRIPT     : {MONITOR_SCRIPT}")
+
+    if not os.path.exists(MONITOR_SCRIPT):
+        fail(f"No existe el script de monitoreo: {MONITOR_SCRIPT}")
 
     clone_datos_orquestador()
 
