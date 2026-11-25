@@ -262,6 +262,63 @@ def play_job(project_id, job_id):
         f"projects/{encode_gitlab_id(project_id)}/jobs/{encode_gitlab_id(job_id)}/play",
         allow_error=True
     )
+def wait_for_deploy_job(
+    project_id,
+    project_name,
+    pipeline_id,
+    job_id,
+    job_name
+):
+    """
+    Ejecuta esperar_deploy_job.py para monitorear el job
+    productivo que acabamos de disparar.
+
+    Retorna:
+      True  -> deploy termino SUCCESS
+      False -> deploy termino FAILED/CANCELED/SKIPPED
+    """
+
+    print("")
+    print("====================================")
+    print("Monitoreando despliegue")
+    print("====================================")
+    print(f"Proyecto : {project_name}")
+    print(f"Pipeline : {pipeline_id}")
+    print(f"Job      : {job_name}")
+    print(f"Job ID   : {job_id}")
+    print("")
+
+    env = os.environ.copy()
+
+    env["PROJECT_ID"] = safe_string(project_id)
+    env["PROJECT_NAME"] = safe_string(project_name)
+    env["PIPELINE_ID"] = safe_string(pipeline_id)
+    env["JOB_ID"] = safe_string(job_id)
+    env["JOB_NAME"] = safe_string(job_name)
+
+    result = subprocess.run(
+        [
+            "python3",
+            "scripts/esperar_deploy_job.py"
+        ],
+        env=env
+    )
+
+    if result.returncode == 0:
+        print("")
+        print(
+            f"OK: deploy '{job_name}' "
+            f"termino correctamente."
+        )
+        return True
+
+    print("")
+    print(
+        f"ERROR: deploy '{job_name}' "
+        f"termino con error."
+    )
+
+    return False
 
 
 # ─────────────────────────────────────────
@@ -692,15 +749,90 @@ def process_project(project_entry, datos, pendientes, execution_id):
                 job_url, "failed", motivo
             ))
         else:
-            new_status = safe_string(play_response.get("status", "running"))
-            print(f"OK: job '{job_name}' ejecutado. Nuevo status: {new_status}")
-            jobs_ejecutados += 1
+            new_status = safe_string(
+                play_response.get("status", "running")
+            )
 
+            played_job_id = safe_string(
+                play_response.get("id") or job_id
+            )
+
+            print(
+                f"OK: job '{job_name}' ejecutado. "
+                f"Nuevo status: {new_status}"
+            )
+
+            # Registrar inicialmente el deploy como RUNNING
             record = build_prod_execution_record(
-                execution_id, project_name, pipeline_id, job_name,
+                execution_id,
+                project_name,
+                pipeline_id,
+                job_name,
                 new_status.upper()
             )
+
             upsert_prod_execution(datos, record)
+
+            # ─────────────────────────────────────
+            # MONITOREAR EL DEPLOY HASTA TERMINAR
+            # ─────────────────────────────────────
+
+            deploy_success = wait_for_deploy_job(
+                project_id=project_id,
+                project_name=project_name,
+                pipeline_id=pipeline_id,
+                job_id=played_job_id,
+                job_name=job_name
+            )
+
+            if deploy_success:
+                jobs_ejecutados += 1
+
+                record = build_prod_execution_record(
+                    execution_id,
+                    project_name,
+                    pipeline_id,
+                    job_name,
+                    "SUCCESS"
+                )
+
+                record["finishedAt"] = now_iso()
+
+                upsert_prod_execution(
+                    datos,
+                    record
+                )
+
+            else:
+                jobs_fallidos += 1
+
+                record = build_prod_execution_record(
+                    execution_id,
+                    project_name,
+                    pipeline_id,
+                    job_name,
+                    "FAILED"
+                )
+
+                record["finishedAt"] = now_iso()
+
+                upsert_prod_execution(
+                    datos,
+                    record
+                )
+
+                add_prod_pending(
+                    pendientes,
+                    build_prod_pending_entry(
+                        project_id,
+                        project_name,
+                        pipeline_id,
+                        job_name,
+                        job_url,
+                        "failed",
+                        "El deploy termino con error durante el monitoreo"
+                    )
+                )
 
     return jobs_ejecutados, jobs_fallidos
 
