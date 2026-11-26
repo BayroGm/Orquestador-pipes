@@ -1,97 +1,89 @@
 #!/usr/bin/env python3
 """
-Pipeline GIR - job generado dinamicamente "<grupo>-<proyecto>" (uno por proyecto).
+Pipeline GIR - job "comenzar-ejecucion" (MANUAL).
 
-Recibe estas variables:
-  GIR_ID          -> identifica la campaña (carpeta en datos_orquestador)
-  ID_GROUP        -> group_id al que pertenece el job (ej: "G01")
-  GIR_PROJECT_ID  -> (OPCIONAL) project_id del proyecto que le toca a ESTE job
+Corre dentro del child pipeline "ejecutar-grupos" que genera
+gir_detectar_estado.py cuando detecta un MR de campaña ABIERTO
+(golden-image-refresh -> golden-image-refresh-aux) con campaña ya
+preparada. Es un job MANUAL, se puede correr las veces que haga falta
+sin necesidad de mergear el MR.
 
-Dos modos:
-
-  1) SIN GIR_PROJECT_ID  (modo grupo, comportamiento original)
-     Por cada proyecto del grupo borra/crea la rama GIR y termina.
-     NO espera ningun pipeline.
-
-  2) CON GIR_PROJECT_ID  (modo proyecto, un job por proyecto)
-     a. Anota el id del ultimo pipeline de la rama (linea base).
-     b. Borra y recrea la rama GIR del proyecto.
-     c. La automatizacion de GIR genera varios pipelines en esa rama (el de la
-        rama nueva, el que se cancela al hacer el commit, el del merge, el
-        final). Se esperan hasta GIR_PIPELINES_ESPERADOS (4); si pasan
-        GIR_NUEVO_PIPELINE_ESPERA segundos (5 min) sin que aparezca uno nuevo,
-        se toma el ultimo.
-     d. Se sigue SOLO el ultimo pipeline hasta que termina. Los anteriores
-        (cancelados o fallidos) no cuentan como resultado.
-     e. Guarda el resultado en ejecuciones-pendientes.json.
-     f. Termina en verde si el ultimo pipeline fue SUCCESS y en rojo si no.
-
-     g. RETRY del job: si el job se vuelve a ejecutar dentro del MISMO pipeline
-        (boton Retry), NO recrea la rama ni reinicia nada. Solo actualiza el
-        estado: busca si hay un pipeline mas reciente que el registrado y toma
-        ese; si no hay, toma el registrado. Lo sigue hasta que termine y guarda
-        el resultado. No hace ningun commit en el repo del orquestador (solo
-        actualiza ejecuciones-pendientes.json en datos_orquestador, como siempre).
-        Se sabe que es un retry porque el JSON guarda el CI_PIPELINE_ID de la
-        ejecucion en "run". Un pipeline nuevo (nuevo "comenzar-ejecucion") trae
-        otro CI_PIPELINE_ID y ejecuta el flujo completo.
-
-Concurrencia (modo proyecto): los jobs de varios proyectos escriben el mismo
-ejecuciones-pendientes.json. En vez de serializarlos con resource_group (que
-dejaria un proyecto a la vez porque cada job espera su pipeline), cada escritura
-lee el archivo fresco, aplica SOLO el cambio de su proyecto y hace commit con
-last_commit_id; si otro job escribio antes, GitLab rechaza el commit y se
-reintenta.
+Que hace:
+  1. Busca por API el MR de campaña ABIERTO.
+  2. Lee Golden-Image-Refresh/<GIR_ID>/ejecuciones-pendientes.json desde
+     datos_orquestador.
+  3. Genera UN JOB POR PROYECTO (en vez de uno por grupo) en
+     ejecutar-grupos-child.yml:
+       - nombre: <group_id>-<proyecto>   (ej: g01-app-a)
+       - AUTOMATICOS: arrancan solos al disparar el child pipeline
+       - variables: GIR_ID, ID_GROUP, GIR_PROJECT_ID
+       - script: python3 scripts/gir_ejecutar_grupo.py
+         (recrea la rama GIR del proyecto, espera el pipeline que genera y
+          termina en verde si fue success o en rojo si no)
+       - SIN resource_group: cada job espera su pipeline durante mucho
+         tiempo, y con resource_group correrian de uno en uno. La escritura
+         concurrente de ejecuciones-pendientes.json se controla dentro de
+         gir_ejecutar_grupo.py (commit con last_commit_id + reintentos).
+  4. Deja ese archivo como artifact para que "trigger-ejecucion-grupos"
+     lo dispare como child pipeline.
 
 Solo libreria estandar.
 """
 
-import base64
 import json
 import os
-import random
+import re
 import ssl
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
 
 
 CI_API_V4_URL = os.getenv("CI_API_V4_URL", "").strip().rstrip("/")
 ACCESS_TOKEN = os.getenv("ACCESS_TOKEN", "").strip()
 CI_PROJECT_ID = os.getenv("CI_PROJECT_ID", "").strip()
 
-GIR_ID = os.getenv("GIR_ID", "").strip()
-ID_GROUP = os.getenv("ID_GROUP", "").strip()
-GIR_PROJECT_ID = os.getenv("GIR_PROJECT_ID", "").strip()
-
-# Identifican la ejecucion actual: un retry del job conserva CI_PIPELINE_ID.
-CI_PIPELINE_ID = os.getenv("CI_PIPELINE_ID", "").strip()
-CI_JOB_ID = os.getenv("CI_JOB_ID", "").strip()
+CAMPAIGN_SOURCE_BRANCH = os.getenv("CAMPAIGN_SOURCE_BRANCH", "golden-image-refresh").strip()
+CAMPAIGN_TARGET_BRANCH = os.getenv("CAMPAIGN_TARGET_BRANCH", "golden-image-refresh-aux").strip()
 
 DATOS_ORQUESTADOR_PROJECT_ID = os.getenv("DATOS_ORQUESTADOR_PROJECT_ID", "").strip()
 DATOS_ORQUESTADOR_BRANCH = os.getenv("DATOS_ORQUESTADOR_BRANCH", "main").strip()
 GIR_DATA_DIR = os.getenv("GIR_DATA_DIR", "Golden-Image-Refresh").strip()
 
+IMAGE = os.getenv("CI_JOB_IMAGE", "quay.ocp.banorte.com/base/helm:git").strip()
+RUNNER_TAGS = [t.strip() for t in os.getenv("GIR_RUNNER_TAGS", "qro").split(",") if t.strip()]
+
+# Timeout de cada job de proyecto (rama + espera del pipeline). Debe ser
+# mayor que GIR_PIPELINE_TIMEOUT (7200s por defecto) + GIR_PIPELINE_APPEAR_TIMEOUT.
+# El runner tambien tiene su propio maximo.
+GIR_JOB_TIMEOUT = os.getenv("GIR_JOB_TIMEOUT", "3h").strip()
+
 GIT_SSL_NO_VERIFY = os.getenv("GIT_SSL_NO_VERIFY", "false").strip().lower() in ("true", "1", "yes")
 SSL_CONTEXT = ssl._create_unverified_context() if GIT_SSL_NO_VERIFY else None
 
-# Modo proyecto: espera de pipelines
-PIPELINE_TIMEOUT = int(os.getenv("GIR_PIPELINE_TIMEOUT", "7200"))      # s maximos para que termine el ultimo pipeline
-CHECK_INTERVAL = int(os.getenv("GIR_CHECK_INTERVAL", "15"))
-MAX_POLL_ERRORS = int(os.getenv("GIR_MAX_POLL_ERRORS", "20"))
-SAVE_RETRIES = int(os.getenv("GIR_SAVE_RETRIES", "20"))
+OUTPUT_FILE = "ejecutar-grupos-child.yml"
 
-# La automatizacion de GIR genera varios pipelines en la rama.
-PIPELINES_ESPERADOS = int(os.getenv("GIR_PIPELINES_ESPERADOS", "4"))
-# Segundos que se espera un pipeline NUEVO, contados desde que aparecio el
-# ultimo. Si en ese lapso no aparece ninguno, se toma el ultimo.
-NUEVO_PIPELINE_ESPERA = int(os.getenv("GIR_NUEVO_PIPELINE_ESPERA", "300"))
-DISCOVERY_INTERVAL = int(os.getenv("GIR_DISCOVERY_INTERVAL", "10"))
-
-FAILED_PIPELINE_STATES = ("failed", "canceled", "cancelled", "skipped")
+# Variables que los jobs necesitan. Este job corre un nivel arriba (child 1)
+# y SI las tiene; pero el child pipeline que se genera aqui (child 2) NO las
+# hereda, asi que se escriben explicitamente en el YAML generado.
+# ACCESS_TOKEN no se incluye a proposito (es secreto; viene de las variables
+# de CI/CD del proyecto y esta disponible en todos los niveles).
+PROPAGATED_VARS = (
+    "DATOS_ORQUESTADOR_PROJECT_ID",
+    "DATOS_ORQUESTADOR_BRANCH",
+    "GIR_DATA_DIR",
+    "GIT_SSL_NO_VERIFY",
+    "CAMPAIGN_SOURCE_BRANCH",
+    "CAMPAIGN_TARGET_BRANCH",
+    # Ajustes opcionales del monitoreo (solo se propagan si estan definidos)
+    "GIR_PIPELINE_TIMEOUT",
+    "GIR_PIPELINES_ESPERADOS",
+    "GIR_NUEVO_PIPELINE_ESPERA",
+    "GIR_CHECK_INTERVAL",
+    "GIR_SAVE_RETRIES",
+)
 
 
 def fail(message):
@@ -99,18 +91,7 @@ def fail(message):
     sys.exit(1)
 
 
-def log_block(title, lines):
-    print(f"\n=== {title} ===")
-    for line in lines:
-        print(f"  - {line}")
-    print()
-
-
-def now_iso():
-    return datetime.now(timezone.utc).isoformat()
-
-
-def api_request(method, url, payload=None, expect_json=True, max_retries=3, fail_on_network_error=True):
+def api_request(method, url, payload=None, expect_json=True, max_retries=3):
     data_bytes = None
     headers = {"PRIVATE-TOKEN": ACCESS_TOKEN}
     if payload is not None:
@@ -132,28 +113,17 @@ def api_request(method, url, payload=None, expect_json=True, max_retries=3, fail
                 time.sleep(1.5 * attempt)
                 last_error = f"HTTP {e.code}: {raw[:300]}"
                 continue
-            try:
-                body = json.loads(raw) if (expect_json and raw) else raw
-            except ValueError:
-                body = raw
+            body = json.loads(raw) if (expect_json and raw) else raw
             return e.code, body
-        except (urllib.error.URLError, OSError) as e:
+        except urllib.error.URLError as e:
             last_error = str(e)
             if attempt < max_retries:
                 time.sleep(1.5 * attempt)
                 continue
-            if not fail_on_network_error:
-                return 0, None
             fail(f"Fallo de red al llamar {method} {url}: {last_error}")
 
-    if not fail_on_network_error:
-        return 0, None
     fail(f"No se pudo completar la solicitud tras {max_retries} intentos: {last_error}")
 
-
-# ─────────────────────────────────────────
-# API: archivos / commits / ramas
-# ─────────────────────────────────────────
 
 def get_file(project_id, file_path, ref):
     encoded_project = urllib.parse.quote(str(project_id), safe="")
@@ -168,644 +138,179 @@ def get_file(project_id, file_path, ref):
     return body
 
 
-def get_file_meta(project_id, file_path, ref):
-    """Archivo + last_commit_id (para escribir con control de concurrencia)."""
+def find_open_campaign_mr(project_id, source_branch, target_branch):
     encoded_project = urllib.parse.quote(str(project_id), safe="")
-    encoded_path = urllib.parse.quote(file_path, safe="")
-    params = urllib.parse.urlencode({"ref": ref})
-    url = f"{CI_API_V4_URL}/projects/{encoded_project}/repository/files/{encoded_path}?{params}"
+    params = urllib.parse.urlencode({
+        "state": "opened", "source_branch": source_branch, "target_branch": target_branch,
+        "per_page": 1, "order_by": "created_at", "sort": "desc",
+    })
+    url = f"{CI_API_V4_URL}/projects/{encoded_project}/merge_requests?{params}"
     status, body = api_request("GET", url)
-    if status == 404:
-        return None
-    if status != 200 or not isinstance(body, dict):
-        fail(f"Error leyendo metadata de '{file_path}' en proyecto {project_id}@{ref}: HTTP {status} - {body}")
-    return body
-
-
-def create_commit(project_id, branch, commit_message, actions):
-    encoded_project = urllib.parse.quote(str(project_id), safe="")
-    url = f"{CI_API_V4_URL}/projects/{encoded_project}/repository/commits"
-    payload = {"branch": branch, "commit_message": commit_message, "actions": actions}
-    status, body = api_request("POST", url, payload=payload)
-    if status == 201:
-        return body
-    if status == 400:
-        return None
-    fail(f"Error creando commit en proyecto {project_id}@{branch}: HTTP {status} - {body}")
-
-
-def get_branch(project_id, branch):
-    encoded_project = urllib.parse.quote(str(project_id), safe="")
-    encoded_branch = urllib.parse.quote(branch, safe="")
-    url = f"{CI_API_V4_URL}/projects/{encoded_project}/repository/branches/{encoded_branch}"
-    status, body = api_request("GET", url)
-    if status == 404:
-        return None
     if status != 200:
-        fail(f"Error consultando rama '{branch}' en proyecto {project_id}: HTTP {status} - {body}")
-    return body
+        fail(f"Error buscando MR abierto ({source_branch} -> {target_branch}): HTTP {status} - {body}")
+    if isinstance(body, list) and body:
+        return body[0]
+    return None
 
 
-def delete_branch(project_id, branch):
-    encoded_project = urllib.parse.quote(str(project_id), safe="")
-    encoded_branch = urllib.parse.quote(branch, safe="")
-    url = f"{CI_API_V4_URL}/projects/{encoded_project}/repository/branches/{encoded_branch}"
-    status, body = api_request("DELETE", url, expect_json=False)
-    if status not in (204, 200):
-        fail(f"Error borrando rama '{branch}' en proyecto {project_id}: HTTP {status} - {body}")
+def resolve_gir_id():
+    """
+    El pipeline ya no es de Merge Request, asi que el MR de campaña abierto
+    se busca por API (GitLab permite un solo MR abierto por par source/target).
+    """
+    mr = find_open_campaign_mr(CI_PROJECT_ID, CAMPAIGN_SOURCE_BRANCH, CAMPAIGN_TARGET_BRANCH)
+    if mr is None:
+        fail(
+            f"No hay MR de campaña abierto ('{CAMPAIGN_SOURCE_BRANCH}' -> '{CAMPAIGN_TARGET_BRANCH}'). "
+            "Corre el pipeline capturando GIR_JSON para que se cree."
+        )
+    print(f"MR de campaña abierto: !{mr['iid']} ({mr.get('web_url')})")
+    return f"GIR-MR{mr['iid']}"
 
 
-def create_branch(project_id, branch, ref):
-    encoded_project = urllib.parse.quote(str(project_id), safe="")
-    url = f"{CI_API_V4_URL}/projects/{encoded_project}/repository/branches"
-    params = urllib.parse.urlencode({"branch": branch, "ref": ref})
-    status, body = api_request("POST", f"{url}?{params}")
-    if status == 201:
-        return body
-    fail(f"Error creando rama '{branch}' (desde '{ref}') en proyecto {project_id}: HTTP {status} - {body}")
+def slugify(value):
+    slug = re.sub(r"[^a-z0-9._-]+", "-", str(value).lower()).strip("-._")
+    return slug[:60].strip("-._") or "proyecto"
 
 
-def create_mr_note(project_id, mr_iid, body_text):
-    encoded_project = urllib.parse.quote(str(project_id), safe="")
-    url = f"{CI_API_V4_URL}/projects/{encoded_project}/merge_requests/{mr_iid}/notes"
-    status, body = api_request("POST", url, payload={"body": body_text})
-    if status != 201:
-        print(f"WARN: no se pudo publicar comentario en MR !{mr_iid}: HTTP {status} - {body}")
-        return None
-    return body
+def collect_project_jobs(execution_document):
+    """
+    Retorna una lista de dicts {job_name, group_id, project_id, project_name}
+    con UN elemento por proyecto de cada grupo, respetando el orden del JSON.
+    Los nombres de job son unicos.
+    """
+    jobs = []
+    used = set()
+
+    for group in execution_document.get("groups", []):
+        group_id = str(group.get("group_id", "")).strip()
+        if not group_id:
+            continue
+
+        for project in group.get("projects", []):
+            project_id = str(project.get("project_id", "")).strip()
+            if not project_id:
+                continue
+
+            project_name = str(project.get("project_name") or project_id).strip()
+            job_name = f"{group_id.lower()}-{slugify(project_name)}"
+            if job_name in used:
+                job_name = f"{group_id.lower()}-{slugify(project_name)}-{project_id}"
+            used.add(job_name)
+
+            jobs.append({
+                "job_name": job_name,
+                "group_id": group_id,
+                "project_id": project_id,
+                "project_name": project_name,
+            })
+
+    return jobs
 
 
-# ─────────────────────────────────────────
-# Rama GIR de un proyecto (comun a ambos modos)
-# ─────────────────────────────────────────
+def build_child_yaml(gir_id, project_jobs):
+    """
+    IMPORTANTE: un archivo de pipeline sin `rules:` en ningun lado cae
+    en el comportamiento legado only:[branches, tags]. Un child
+    pipeline via `trigger:` no cuenta como branch/tag pipeline, asi que
+    sin `rules:` explicito GitLab excluye TODOS los jobs generados
+    ("resulting pipeline would have been empty"). Por eso agregamos
+    workflow:rules a nivel de archivo y rules en cada job.
+    """
+    tags_yaml = "[" + ", ".join(f'"{t}"' for t in RUNNER_TAGS) + "]"
 
-def process_project(project_entry):
-    """Borra y recrea la rama GIR del proyecto."""
-    project_id = project_entry["project_id"]
-    branch_name = project_entry["gir_branch"]["name"]
-    default_branch = project_entry.get("default_branch")
-
-    if not default_branch:
-        project_entry["status"] = "failed"
-        project_entry["error"] = "No hay default_branch registrado para este proyecto"
-        print(f"  [{project_id}] ERROR: sin default_branch registrado, se marca como failed")
-        return
-
-    existing_branch = get_branch(project_id, branch_name)
-    if existing_branch is not None:
-        print(f"  [{project_id}] rama '{branch_name}' ya existia -> se borra y se vuelve a crear")
-        delete_branch(project_id, branch_name)
-        create_branch(project_id, branch_name, default_branch)
-        project_entry["gir_branch"]["existed_before"] = True
-    else:
-        print(f"  [{project_id}] rama '{branch_name}' no existia -> se crea desde '{default_branch}'")
-        create_branch(project_id, branch_name, default_branch)
-        project_entry["gir_branch"]["existed_before"] = False
-
-    project_entry["gir_branch"]["created_by_campaign"] = True
-    project_entry["error"] = None
-    project_entry["updated_at"] = now_iso()
-
-
-def build_group_comment(gir_id, id_group, group):
     lines = [
-        f"### Grupo `{id_group}` — ramas GIR creadas ({gir_id})",
+        f"# Child pipeline generado dinamicamente para {gir_id}",
+        "# Un job AUTOMATICO por cada proyecto de cada grupo.",
+        "# Cada job recrea la rama GIR de su proyecto y espera el resultado",
+        "# del pipeline de esa rama (success / failed).",
+        "",
+        "workflow:",
+        "  rules:",
+        "    - when: always",
+        "",
+        "default:",
+        f"  tags: {tags_yaml}",
         "",
     ]
-    for project in group["projects"]:
-        branch_name = project["gir_branch"]["name"]
-        lines.append(f"- `{project['project_id']}` {project['project_name']} -> rama `{branch_name}`")
+
+    propagated = [(n, os.getenv(n, "").strip()) for n in PROPAGATED_VARS]
+    propagated = [(n, v) for n, v in propagated if v]
+    if propagated:
+        lines.append("variables:")
+        for name, value in propagated:
+            lines.append(f"  {name}: {json.dumps(value)}")
+        lines.append("")
+
+    lines += [
+        "stages:",
+        "  - ejecutar-grupos",
+        "",
+    ]
+
+    for item in project_jobs:
+        lines += [
+            f"{item['job_name']}:",
+            "  stage: ejecutar-grupos",
+            "  image:",
+            f"    name: {IMAGE}",
+            f"  timeout: {GIR_JOB_TIMEOUT}",
+            "  rules:",
+            "    - when: on_success",
+            "  variables:",
+            f'    GIR_ID: "{gir_id}"',
+            f'    ID_GROUP: "{item["group_id"]}"',
+            f'    GIR_PROJECT_ID: "{item["project_id"]}"',
+            "  script:",
+            "    - python3 --version",
+            "    - python3 scripts/gir_ejecutar_grupo.py",
+            "",
+        ]
+
     return "\n".join(lines)
 
 
-# ─────────────────────────────────────────
-# MODO 1: grupo completo (comportamiento original)
-# ─────────────────────────────────────────
+def main():
+    if not CI_API_V4_URL:
+        fail("CI_API_V4_URL esta vacio")
+    if not ACCESS_TOKEN:
+        fail("ACCESS_TOKEN esta vacio")
+    if not CI_PROJECT_ID:
+        fail("CI_PROJECT_ID esta vacio")
+    if not DATOS_ORQUESTADOR_PROJECT_ID:
+        fail("DATOS_ORQUESTADOR_PROJECT_ID esta vacio")
 
-def run_group_mode():
     print("====================================")
-    print(f"Ejecutando grupo {ID_GROUP} de {GIR_ID}")
+    print("Generando jobs de ejecucion por proyecto")
     print("====================================")
 
-    campaign_path = f"{GIR_DATA_DIR}/{GIR_ID}/ejecuciones-pendientes.json"
+    gir_id = resolve_gir_id()
+    print(f"GIR_ID: {gir_id}")
+
+    campaign_path = f"{GIR_DATA_DIR}/{gir_id}/ejecuciones-pendientes.json"
     raw_existing = get_file(DATOS_ORQUESTADOR_PROJECT_ID, campaign_path, DATOS_ORQUESTADOR_BRANCH)
     if raw_existing is None:
-        fail(f"No existe '{campaign_path}' en datos_orquestador")
+        fail(f"No existe '{campaign_path}' en datos_orquestador. Corre primero el pipeline en modo preparar (con GIR_JSON).")
 
     execution_document = json.loads(raw_existing)
+    project_jobs = collect_project_jobs(execution_document)
 
-    group = next((g for g in execution_document["groups"] if g["group_id"] == ID_GROUP), None)
-    if group is None:
-        fail(f"No se encontro el grupo '{ID_GROUP}' dentro de '{campaign_path}'")
+    if not project_jobs:
+        fail(f"'{campaign_path}' no tiene ningun proyecto en sus grupos. Nada que generar.")
 
-    for project_entry in group["projects"]:
-        process_project(project_entry)
+    groups = sorted({j["group_id"] for j in project_jobs})
+    print(f"Grupos encontrados   : {groups}")
+    print(f"Proyectos (jobs)     : {len(project_jobs)}")
+    for item in project_jobs:
+        print(f"  - {item['job_name']}  (proyecto {item['project_id']})")
 
-    group["status"] = "running"
-    execution_document["updated_at"] = now_iso()
+    content = build_child_yaml(gir_id, project_jobs)
+    with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
+        f.write(content)
 
-    commit = create_commit(
-        DATOS_ORQUESTADOR_PROJECT_ID,
-        DATOS_ORQUESTADOR_BRANCH,
-        f"chore(gir): crear ramas del grupo {ID_GROUP} ({GIR_ID})",
-        [{
-            "action": "update",
-            "file_path": campaign_path,
-            "content": json.dumps(execution_document, indent=2, ensure_ascii=False) + "\n",
-        }],
-    )
-    if commit is None:
-        fail(f"No se pudo actualizar '{campaign_path}' en datos_orquestador")
-
-    mr_info = execution_document.get("campaign_merge_request", {})
-    if mr_info.get("iid"):
-        comment = build_group_comment(GIR_ID, ID_GROUP, group)
-        create_mr_note(mr_info["project_id"], mr_info["iid"], comment)
-
-    log_block(f"Grupo {ID_GROUP} procesado", [
-        f"GIR_ID: {GIR_ID}",
-        f"Proyectos procesados: {len(group['projects'])}",
-        f"Commit: {commit.get('id')}",
-    ])
-
-
-# ─────────────────────────────────────────
-# MODO 2: un proyecto + monitoreo de su pipeline
-# ─────────────────────────────────────────
-
-def campaign_file_path():
-    return f"{GIR_DATA_DIR}/{GIR_ID}/ejecuciones-pendientes.json"
-
-
-def find_group_and_project(doc):
-    group = next((g for g in doc.get("groups", []) if g.get("group_id") == ID_GROUP), None)
-    if group is None:
-        fail(f"No se encontro el grupo '{ID_GROUP}' en '{campaign_file_path()}'")
-    entry = next((p for p in group.get("projects", []) if str(p.get("project_id")) == GIR_PROJECT_ID), None)
-    if entry is None:
-        fail(f"El proyecto '{GIR_PROJECT_ID}' no pertenece al grupo '{ID_GROUP}'")
-    return group, entry
-
-
-def update_campaign_document(mutator, commit_message):
-    """
-    Lee el archivo fresco, aplica mutator(doc) y hace commit con last_commit_id.
-    Si otro job escribio antes, GitLab rechaza el commit y se reintenta.
-    Retorna el documento guardado.
-    """
-    path = campaign_file_path()
-    for attempt in range(1, SAVE_RETRIES + 1):
-        meta = get_file_meta(DATOS_ORQUESTADOR_PROJECT_ID, path, DATOS_ORQUESTADOR_BRANCH)
-        if meta is None:
-            fail(f"No existe '{path}' en datos_orquestador")
-
-        doc = json.loads(base64.b64decode(meta["content"]).decode("utf-8"))
-        mutator(doc)
-        doc["updated_at"] = now_iso()
-
-        commit = create_commit(
-            DATOS_ORQUESTADOR_PROJECT_ID,
-            DATOS_ORQUESTADOR_BRANCH,
-            commit_message,
-            [{
-                "action": "update",
-                "file_path": path,
-                "content": json.dumps(doc, indent=2, ensure_ascii=False) + "\n",
-                "last_commit_id": meta.get("last_commit_id"),
-            }],
-        )
-        if commit is not None:
-            return doc
-
-        wait = round(random.uniform(1.0, 3.0) * attempt, 1)
-        print(f"  El archivo cambio mientras se guardaba (intento {attempt}/{SAVE_RETRIES}); reintento en {wait}s")
-        time.sleep(wait)
-
-    fail(f"No se pudo guardar '{path}' tras {SAVE_RETRIES} intentos")
-
-
-def latest_pipeline_id(project_id, branch):
-    """Id del pipeline mas reciente de la rama (0 si no hay). Sirve de linea base."""
-    encoded_project = urllib.parse.quote(str(project_id), safe="")
-    params = urllib.parse.urlencode({"ref": branch, "order_by": "id", "sort": "desc", "per_page": 1})
-    status, body = api_request("GET", f"{CI_API_V4_URL}/projects/{encoded_project}/pipelines?{params}")
-    if status != 200 or not isinstance(body, list):
-        fail(f"No se pudo consultar pipelines del proyecto {project_id}: HTTP {status} - {body}")
-    return int(body[0]["id"]) if body else 0
-
-
-def list_new_pipelines(project_id, branch, baseline_id):
-    """Pipelines de la rama con id > baseline_id, de mas viejo a mas nuevo. None si GitLab fallo."""
-    encoded_project = urllib.parse.quote(str(project_id), safe="")
-    params = urllib.parse.urlencode({"ref": branch, "order_by": "id", "sort": "desc", "per_page": 50})
-    url = f"{CI_API_V4_URL}/projects/{encoded_project}/pipelines?{params}"
-    status, body = api_request("GET", url, fail_on_network_error=False)
-    if status != 200 or not isinstance(body, list):
-        return None
-    return sorted((p for p in body if int(p["id"]) > baseline_id), key=lambda p: int(p["id"]))
-
-
-def describe(pipeline):
-    return f"#{pipeline['id']} ({pipeline.get('status')}) sha={str(pipeline.get('sha', ''))[:8]} {pipeline.get('web_url', '')}"
-
-
-def discover_pipelines(project_id, branch, baseline_id):
-    """
-    Espera los pipelines que la automatizacion genera en la rama recien creada.
-    Termina cuando:
-      - ya aparecieron PIPELINES_ESPERADOS, o
-      - pasaron NUEVO_PIPELINE_ESPERA segundos sin que aparezca uno nuevo.
-    Retorna (pipelines, momento_del_ultimo_nuevo): la lista de pipelines vistos
-    (de mas viejo a mas nuevo) y la hora en que aparecio el ultimo.
-    """
-    known = {}
-    last_change = time.time()
-
-    while True:
-        current = list_new_pipelines(project_id, branch, baseline_id)
-        if current is not None:
-            for pipeline in current:
-                if pipeline["id"] not in known:
-                    known[pipeline["id"]] = pipeline
-                    last_change = time.time()
-                    print(f"  Pipeline {len(known)}/{PIPELINES_ESPERADOS} detectado: {describe(pipeline)}")
-                    sys.stdout.flush()
-
-        ordered = sorted(known.values(), key=lambda p: int(p["id"]))
-        if len(known) >= PIPELINES_ESPERADOS:
-            return ordered, last_change
-        if time.time() - last_change >= NUEVO_PIPELINE_ESPERA:
-            return ordered, last_change
-        time.sleep(DISCOVERY_INTERVAL)
-
-
-def print_failed_jobs(project_id, pipeline_id):
-    encoded_project = urllib.parse.quote(str(project_id), safe="")
-    url = f"{CI_API_V4_URL}/projects/{encoded_project}/pipelines/{pipeline_id}/jobs?per_page=100"
-    status, body = api_request("GET", url, fail_on_network_error=False)
-    if status != 200 or not isinstance(body, list):
-        return
-    bad = [j for j in body if j.get("status") in ("failed", "canceled")]
-    if bad:
-        print("\nJobs fallidos del pipeline:")
-        for j in bad:
-            print(f"  - {j.get('name')}: {j.get('status')} ({j.get('failure_reason') or '-'}) {j.get('web_url', '')}")
-
-
-def wait_for_pipeline(project_id, branch, baseline_id, pipelines, last_new_time, esperar_nuevos=True):
-    """
-    Sigue el ULTIMO pipeline de la rama hasta que termina.
-    - Si aparece uno mas nuevo mientras espera, cambia a ese.
-    - Con esperar_nuevos=True, al terminar, si aun no se han visto
-      PIPELINES_ESPERADOS, espera por uno mas nuevo solo lo que falte para
-      completar NUEVO_PIPELINE_ESPERA segundos DESDE QUE APARECIO EL ULTIMO.
-    - Con esperar_nuevos=False (retry) devuelve el resultado en cuanto termina.
-    Retorna (resultado, pipeline) con resultado en:
-    success | failed | canceled | skipped | timeout | error
-    """
-    start = time.time()
-    current = pipelines[-1]
-    seen = {p["id"] for p in pipelines}
-    last_status = None
-    announced = False
-    errors = 0
-
-    while True:
-        encoded_project = urllib.parse.quote(str(project_id), safe="")
-        url = f"{CI_API_V4_URL}/projects/{encoded_project}/pipelines/{current['id']}"
-        status_code, body = api_request("GET", url, fail_on_network_error=False)
-
-        if status_code in (401, 403, 404):
-            print(f"ERROR: sin acceso al pipeline {current['id']} (HTTP {status_code})")
-            return "error", current
-
-        if status_code != 200 or not isinstance(body, dict):
-            errors += 1
-            print(f"WARN: no se pudo consultar el pipeline ({errors}/{MAX_POLL_ERRORS})")
-            if errors >= MAX_POLL_ERRORS:
-                return "error", current
-        else:
-            errors = 0
-            current = body
-            status = str(body.get("status", "")).lower()
-
-            if status != last_status:
-                note = " (esperando accion manual)" if status == "manual" else ""
-                print(f"Pipeline {current['id']}: {status}{note} (elapsed={int(time.time() - start)}s)")
-                last_status = status
-                sys.stdout.flush()
-
-            newer = list_new_pipelines(project_id, branch, baseline_id) or []
-            for p in newer:
-                if p["id"] not in seen:
-                    seen.add(p["id"])
-                    last_new_time = time.time()
-            latest = newer[-1] if newer else None
-            if latest is not None and int(latest["id"]) > int(current["id"]):
-                print(f"Aparecio un pipeline mas nuevo -> se sigue {describe(latest)}")
-                current, last_status, announced = latest, None, False
-                continue
-
-            terminal = status == "success" or status in FAILED_PIPELINE_STATES
-            if terminal:
-                result = "canceled" if status == "cancelled" else status
-                if not esperar_nuevos:
-                    return result, current
-                if len(seen) >= PIPELINES_ESPERADOS:
-                    return result, current
-                remaining = NUEVO_PIPELINE_ESPERA - (time.time() - last_new_time)
-                if remaining <= 0:
-                    return result, current
-                if not announced:
-                    print(f"El pipeline {current['id']} termino en '{status}'. Se han visto {len(seen)}/{PIPELINES_ESPERADOS} "
-                          f"pipelines; se espera hasta {int(remaining)}s mas por uno nuevo...")
-                    sys.stdout.flush()
-                    announced = True
-            else:
-                announced = False
-
-        if time.time() - start >= PIPELINE_TIMEOUT:
-            return "timeout", current
-        time.sleep(CHECK_INTERVAL)
-
-
-def build_project_note(entry, result, pipeline, actualizado=False):
-    icon = "✅" if result == "success" else "❌"
-    url = pipeline.get("web_url") if pipeline else ""
-    link = f"[#{pipeline.get('id')}]({url})" if url else "sin pipeline"
-    tag = " (actualizado)" if actualizado else ""
-    return (
-        f"{icon} Grupo `{ID_GROUP}` — `{entry['project_id']}` {entry.get('project_name', '')} "
-        f"-> rama `{entry['gir_branch']['name']}` | pipeline {link}: **{result}**{tag}"
-    )
-
-
-# ── Estado de la ejecucion guardado en el JSON ──
-
-def stamp_run(entry, baseline_id):
-    """Marca en el JSON que ejecucion (pipeline/job de CI) esta trabajando este proyecto."""
-    run = entry.get("run") or {}
-    run.update({
-        "ci_pipeline_id": CI_PIPELINE_ID,
-        "ci_job_id": CI_JOB_ID,
-        "baseline_pipeline_id": baseline_id,
-        "updated_at": now_iso(),
-    })
-    entry["run"] = run
-    return run
-
-
-def set_failed(entry, message):
-    """Marca el proyecto como failed recordando el status que tenia antes."""
-    run = entry.setdefault("run", {})
-    if "status_before_failure" not in run and entry.get("status") != "failed":
-        run["status_before_failure"] = entry.get("status")
-    entry["status"] = "failed"
-    entry["error"] = message
-    entry["updated_at"] = now_iso()
-
-
-def clear_failed(entry):
-    """Tras un exito: limpia el error y devuelve el status que tenia antes de fallar."""
-    entry["error"] = None
-    run = entry.get("run") or {}
-    if entry.get("status") == "failed" and "status_before_failure" in run:
-        previous = run.pop("status_before_failure")
-        if previous is None:
-            entry.pop("status", None)
-        else:
-            entry["status"] = previous
-    entry["updated_at"] = now_iso()
-
-
-def mark_failed(message, baseline_id):
-    def mutator(d):
-        g, e = find_group_and_project(d)
-        g["status"] = "running"
-        stamp_run(e, baseline_id)
-        set_failed(e, message)
-    update_campaign_document(mutator, f"chore(gir): {GIR_PROJECT_ID} fallo ({GIR_ID}/{ID_GROUP})")
-
-
-def follow_and_save(entry, project_id, project_name, branch_name, baseline_id, pipelines, last_new_time, es_reintento):
-    """Sigue el ultimo pipeline hasta que termine, guarda el resultado y publica la nota en el MR."""
+    print(f"\nArchivo generado: {OUTPUT_FILE}")
     print("")
-    result, final = wait_for_pipeline(
-        project_id, branch_name, baseline_id, pipelines, last_new_time, esperar_nuevos=not es_reintento
-    )
-    pipeline = final or pipelines[-1]
-    pipeline_id = pipeline["id"]
-    if result in FAILED_PIPELINE_STATES or result == "canceled":
-        print_failed_jobs(project_id, pipeline_id)
-
-    listed_ids = [p["id"] for p in pipelines]
-
-    def mark_finished(d):
-        g, e = find_group_and_project(d)
-        pipe = e.get("pipeline") or {}
-        vistos = list(pipe.get("pipelines_vistos") or [])
-        for pid in listed_ids + [pipeline_id]:
-            if pid not in vistos:
-                vistos.append(pid)
-        pipe.update({
-            "id": pipeline_id,
-            "url": pipeline.get("web_url"),
-            "status": result,
-            "pipelines_vistos": vistos,
-            "finished_at": now_iso(),
-        })
-        e["pipeline"] = pipe
-        run = stamp_run(e, baseline_id)
-        if es_reintento:
-            run["retries"] = int(run.get("retries") or 0) + 1
-            run["last_refresh_at"] = now_iso()
-        if result == "success":
-            clear_failed(e)
-        else:
-            set_failed(e, f"Pipeline {pipeline_id} termino con estado '{result}'")
-
-    final_doc = update_campaign_document(
-        mark_finished, f"chore(gir): {GIR_PROJECT_ID} pipeline {pipeline_id} {result} ({GIR_ID}/{ID_GROUP})"
-    )
-
-    mr_info = final_doc.get("campaign_merge_request", {})
-    if mr_info.get("iid"):
-        create_mr_note(mr_info["project_id"], mr_info["iid"], build_project_note(entry, result, pipeline, es_reintento))
-
-    log_block(f"Proyecto {GIR_PROJECT_ID} ({project_name})", [
-        f"GIR_ID: {GIR_ID} / grupo {ID_GROUP}",
-        f"Rama: {branch_name}",
-        f"Pipeline: {pipeline_id} -> {result}",
-    ])
-    return result
-
-
-def run_refresh_mode(entry, run_info):
-    """
-    RETRY del job: no toca la rama. Busca un pipeline mas reciente que el
-    registrado; si lo hay toma ese, si no se queda con el registrado. Lo sigue
-    hasta que termine y guarda el resultado.
-    Retorna False si no se puede refrescar (la rama ya no existe) para que se
-    ejecute el flujo completo; True si ya termino (sale con exit 1 si fallo).
-    """
-    project_id = entry["project_id"]
-    project_name = entry.get("project_name", str(project_id))
-    branch_name = entry["gir_branch"]["name"]
-    baseline_id = int(run_info.get("baseline_pipeline_id") or 0)
-
-    print("")
-    print(">>> REINTENTO del job (mismo pipeline de CI): no se recrea la rama; solo se actualiza el estado.")
-
-    if get_branch(project_id, branch_name) is None:
-        print(f"La rama '{branch_name}' ya no existe en el proyecto {project_id}; se ejecuta el flujo completo.")
-        return False
-
-    listed = list_new_pipelines(project_id, branch_name, baseline_id)
-    if listed is None:
-        fail(f"No se pudo consultar los pipelines de '{branch_name}' (GitLab no respondio). Reintenta el job.")
-
-    recorded = entry.get("pipeline") or {}
-    recorded_id = int(recorded.get("id") or 0)
-    print(f"Pipeline registrado en el JSON : {('#' + str(recorded_id) + ' (' + str(recorded.get('status')) + ')') if recorded_id else 'ninguno'}")
-
-    if listed:
-        current = listed[-1]
-        print(f"Pipeline mas reciente en la rama: {describe(current)}")
-        if recorded_id and int(current["id"]) > recorded_id:
-            print(f"Hay un pipeline mas reciente -> se toma #{current['id']}")
-        elif recorded_id and int(current["id"]) == recorded_id:
-            print(f"No hay uno mas reciente -> se mantiene #{recorded_id}")
-        pipelines = listed
-    elif recorded_id:
-        encoded_project = urllib.parse.quote(str(project_id), safe="")
-        status, body = api_request("GET", f"{CI_API_V4_URL}/projects/{encoded_project}/pipelines/{recorded_id}")
-        if status != 200 or not isinstance(body, dict):
-            fail(f"No se pudo consultar el pipeline registrado #{recorded_id}: HTTP {status} - {body}")
-        print(f"No hay pipelines mas recientes -> se mantiene #{recorded_id}")
-        pipelines = [body]
-    else:
-        message = (
-            f"No hay ningun pipeline registrado ni nuevo en '{branch_name}' "
-            "(revisa workflow:rules del proyecto)"
-        )
-        print(f"ERROR: {message}")
-        mark_failed(message, baseline_id)
-        sys.exit(1)
-
-    result = follow_and_save(entry, project_id, project_name, branch_name, baseline_id, pipelines, 0, True)
-    if result != "success":
-        sys.exit(1)
-    return True
-
-
-def run_project_mode():
-    print("====================================")
-    print(f"Ejecutando proyecto {GIR_PROJECT_ID} del grupo {ID_GROUP} de {GIR_ID}")
-    print("====================================")
-
-    raw = get_file(DATOS_ORQUESTADOR_PROJECT_ID, campaign_file_path(), DATOS_ORQUESTADOR_BRANCH)
-    if raw is None:
-        fail(f"No existe '{campaign_file_path()}' en datos_orquestador")
-
-    doc = json.loads(raw)
-    _group, entry = find_group_and_project(doc)
-
-    project_id = entry["project_id"]
-    project_name = entry.get("project_name", str(project_id))
-    branch_name = entry["gir_branch"]["name"]
-
-    # ── 0. Retry del job dentro del mismo pipeline de CI ──
-    run_info = entry.get("run") or {}
-    es_reintento = bool(CI_PIPELINE_ID) and str(run_info.get("ci_pipeline_id") or "") == CI_PIPELINE_ID
-    if es_reintento and run_refresh_mode(entry, run_info):
-        return
-
-    # ── 1. Rama GIR ──
-    baseline_id = latest_pipeline_id(project_id, branch_name)
-    print(f"Pipeline previo mas reciente en '{branch_name}': {baseline_id or 'ninguno'}")
-
-    try:
-        process_project(entry)
-    except SystemExit:
-        mark_failed("No se pudo crear la rama GIR (ver log del job)", baseline_id)
-        raise
-
-    if entry.get("status") == "failed":
-        error_text = entry.get("error") or "Error preparando el proyecto"
-        mark_failed(error_text, baseline_id)
-        fail(error_text)
-
-    branch_info = dict(entry["gir_branch"])
-
-    # ── 2. Pipelines que genera la automatizacion en la rama ──
-    print(f"\nEsperando pipelines de '{branch_name}' "
-          f"(hasta {PIPELINES_ESPERADOS}; maximo {NUEVO_PIPELINE_ESPERA}s sin que aparezca uno nuevo)...")
-    pipelines, last_new_time = discover_pipelines(project_id, branch_name, baseline_id)
-
-    if not pipelines:
-        message = (
-            f"GitLab no creo ningun pipeline para la rama '{branch_name}' "
-            f"en {NUEVO_PIPELINE_ESPERA}s (revisa workflow:rules del proyecto)"
-        )
-        print(f"ERROR: {message}")
-        mark_failed(message, baseline_id)
-        sys.exit(1)
-
-    if len(pipelines) < PIPELINES_ESPERADOS:
-        print(f"AVISO: solo se detectaron {len(pipelines)} de {PIPELINES_ESPERADOS} pipelines esperados; "
-              f"se toma el ultimo.")
-
-    pipeline = pipelines[-1]
-    pipeline_id = pipeline["id"]
-    seen_ids = [p["id"] for p in pipelines]
-    print(f"\nSe toma el ULTIMO pipeline: {describe(pipeline)}")
-
-    def mark_running(d):
-        g, e = find_group_and_project(d)
-        g["status"] = "running"
-        e["gir_branch"].update(branch_info)
-        e["error"] = None
-        e["updated_at"] = now_iso()
-        e["pipeline"] = {
-            "id": pipeline_id,
-            "url": pipeline.get("web_url"),
-            "status": "running",
-            "pipelines_vistos": seen_ids,
-            "started_at": now_iso(),
-            "finished_at": None,
-        }
-        run = stamp_run(e, baseline_id)
-        run["retries"] = 0
-        run.pop("last_refresh_at", None)
-
-    update_campaign_document(mark_running, f"chore(gir): {GIR_PROJECT_ID} pipeline {pipeline_id} ({GIR_ID}/{ID_GROUP})")
-
-    # ── 3-4. Esperar el ultimo pipeline y guardar el resultado ──
-    result = follow_and_save(entry, project_id, project_name, branch_name, baseline_id, pipelines, last_new_time, False)
-    if result != "success":
-        sys.exit(1)
-
-
-def main():
-    # Salida sin buffer: el log de GitLab muestra cada linea al momento
-    try:
-        sys.stdout.reconfigure(line_buffering=True)
-    except Exception:
-        pass
-
-    for name, value in (
-        ("CI_API_V4_URL", CI_API_V4_URL), ("ACCESS_TOKEN", ACCESS_TOKEN),
-        ("CI_PROJECT_ID", CI_PROJECT_ID),
-        ("DATOS_ORQUESTADOR_PROJECT_ID", DATOS_ORQUESTADOR_PROJECT_ID),
-        ("GIR_ID", GIR_ID), ("ID_GROUP", ID_GROUP),
-    ):
-        if not value:
-            fail(f"{name} esta vacio")
-
-    if GIR_PROJECT_ID:
-        run_project_mode()
-    else:
-        run_group_mode()
+    print(content)
 
 
 if __name__ == "__main__":
