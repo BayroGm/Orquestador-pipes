@@ -9,28 +9,30 @@ preparada. Es un job MANUAL, se puede correr las veces que haga falta
 sin necesidad de mergear el MR.
 
 Que hace:
-  1. Busca por API el MR de campaña ABIERTO (ya no corre como pipeline
-     de MR, asi que no existe CI_MERGE_REQUEST_IID).
+  1. Busca por API el MR de campaña ABIERTO.
   2. Lee Golden-Image-Refresh/<GIR_ID>/ejecuciones-pendientes.json desde
      datos_orquestador.
-  3. Por cada "group_id" que exista en ese archivo, genera UN job en un
-     archivo YAML (ejecutar-grupos-child.yml), con:
-       - variable ID_GROUP = ese group_id
-       - variable GIR_ID   = el GIR_ID actual
-       - resource_group compartido entre todos los jobs generados (y
-         tambien compartido con los jobs de aceptacion de merges del
-         pipeline GIR AUXILIAR), para que GitLab los ENCOLE (uno a la
-         vez) y asi nunca haya dos jobs escribiendo al mismo tiempo el
-         mismo ejecuciones-pendientes.json.
+  3. Genera UN JOB POR PROYECTO (en vez de uno por grupo) en
+     ejecutar-grupos-child.yml:
+       - nombre: <group_id>-<proyecto>   (ej: g01-app-a)
+       - AUTOMATICOS: arrancan solos al disparar el child pipeline
+       - variables: GIR_ID, ID_GROUP, GIR_PROJECT_ID
        - script: python3 scripts/gir_ejecutar_grupo.py
-  4. Deja ese archivo como artifact para que el siguiente job
-     ("trigger-ejecucion-grupos") lo dispare como child pipeline.
+         (recrea la rama GIR del proyecto, espera el pipeline que genera y
+          termina en verde si fue success o en rojo si no)
+       - SIN resource_group: cada job espera su pipeline durante mucho
+         tiempo, y con resource_group correrian de uno en uno. La escritura
+         concurrente de ejecuciones-pendientes.json se controla dentro de
+         gir_ejecutar_grupo.py (commit con last_commit_id + reintentos).
+  4. Deja ese archivo como artifact para que "trigger-ejecucion-grupos"
+     lo dispare como child pipeline.
 
 Solo libreria estandar.
 """
 
 import json
 import os
+import re
 import ssl
 import sys
 import time
@@ -53,14 +55,19 @@ GIR_DATA_DIR = os.getenv("GIR_DATA_DIR", "Golden-Image-Refresh").strip()
 IMAGE = os.getenv("CI_JOB_IMAGE", "quay.ocp.banorte.com/base/helm:git").strip()
 RUNNER_TAGS = [t.strip() for t in os.getenv("GIR_RUNNER_TAGS", "qro").split(",") if t.strip()]
 
+# Timeout de cada job de proyecto (rama + espera del pipeline). Debe ser
+# mayor que GIR_PIPELINE_TIMEOUT (7200s por defecto) + GIR_PIPELINE_APPEAR_TIMEOUT.
+# El runner tambien tiene su propio maximo.
+GIR_JOB_TIMEOUT = os.getenv("GIR_JOB_TIMEOUT", "3h").strip()
+
 GIT_SSL_NO_VERIFY = os.getenv("GIT_SSL_NO_VERIFY", "false").strip().lower() in ("true", "1", "yes")
 SSL_CONTEXT = ssl._create_unverified_context() if GIT_SSL_NO_VERIFY else None
 
 OUTPUT_FILE = "ejecutar-grupos-child.yml"
 
-# Variables que los jobs "grupo-gXX" necesitan. Este job corre un nivel arriba
-# (child 1) y SI las tiene; pero el child pipeline que se genera aqui (child 2)
-# NO las hereda, asi que se escriben explicitamente en el YAML generado.
+# Variables que los jobs necesitan. Este job corre un nivel arriba (child 1)
+# y SI las tiene; pero el child pipeline que se genera aqui (child 2) NO las
+# hereda, asi que se escriben explicitamente en el YAML generado.
 # ACCESS_TOKEN no se incluye a proposito (es secreto; viene de las variables
 # de CI/CD del proyecto y esta disponible en todos los niveles).
 PROPAGATED_VARS = (
@@ -70,6 +77,11 @@ PROPAGATED_VARS = (
     "GIT_SSL_NO_VERIFY",
     "CAMPAIGN_SOURCE_BRANCH",
     "CAMPAIGN_TARGET_BRANCH",
+    # Ajustes opcionales del monitoreo (solo se propagan si estan definidos)
+    "GIR_PIPELINE_TIMEOUT",
+    "GIR_PIPELINE_APPEAR_TIMEOUT",
+    "GIR_CHECK_INTERVAL",
+    "GIR_SAVE_RETRIES",
 )
 
 
@@ -155,7 +167,47 @@ def resolve_gir_id():
     return f"GIR-MR{mr['iid']}"
 
 
-def build_child_yaml(gir_id, group_ids):
+def slugify(value):
+    slug = re.sub(r"[^a-z0-9._-]+", "-", str(value).lower()).strip("-._")
+    return slug[:60].strip("-._") or "proyecto"
+
+
+def collect_project_jobs(execution_document):
+    """
+    Retorna una lista de dicts {job_name, group_id, project_id, project_name}
+    con UN elemento por proyecto de cada grupo, respetando el orden del JSON.
+    Los nombres de job son unicos.
+    """
+    jobs = []
+    used = set()
+
+    for group in execution_document.get("groups", []):
+        group_id = str(group.get("group_id", "")).strip()
+        if not group_id:
+            continue
+
+        for project in group.get("projects", []):
+            project_id = str(project.get("project_id", "")).strip()
+            if not project_id:
+                continue
+
+            project_name = str(project.get("project_name") or project_id).strip()
+            job_name = f"{group_id.lower()}-{slugify(project_name)}"
+            if job_name in used:
+                job_name = f"{group_id.lower()}-{slugify(project_name)}-{project_id}"
+            used.add(job_name)
+
+            jobs.append({
+                "job_name": job_name,
+                "group_id": group_id,
+                "project_id": project_id,
+                "project_name": project_name,
+            })
+
+    return jobs
+
+
+def build_child_yaml(gir_id, project_jobs):
     """
     IMPORTANTE: un archivo de pipeline sin `rules:` en ningun lado cae
     en el comportamiento legado only:[branches, tags]. Un child
@@ -168,7 +220,9 @@ def build_child_yaml(gir_id, group_ids):
 
     lines = [
         f"# Child pipeline generado dinamicamente para {gir_id}",
-        f"# Un job por cada grupo encontrado en ejecuciones-pendientes.json",
+        "# Un job AUTOMATICO por cada proyecto de cada grupo.",
+        "# Cada job recrea la rama GIR de su proyecto y espera el resultado",
+        "# del pipeline de esa rama (success / failed).",
         "",
         "workflow:",
         "  rules:",
@@ -193,19 +247,19 @@ def build_child_yaml(gir_id, group_ids):
         "",
     ]
 
-    for group_id in group_ids:
-        job_name = f"grupo-{group_id.lower()}"
+    for item in project_jobs:
         lines += [
-            f"{job_name}:",
+            f"{item['job_name']}:",
             "  stage: ejecutar-grupos",
             "  image:",
             f"    name: {IMAGE}",
-            f'  resource_group: "gir-datos-{gir_id}"',
+            f"  timeout: {GIR_JOB_TIMEOUT}",
             "  rules:",
             "    - when: on_success",
             "  variables:",
             f'    GIR_ID: "{gir_id}"',
-            f'    ID_GROUP: "{group_id}"',
+            f'    ID_GROUP: "{item["group_id"]}"',
+            f'    GIR_PROJECT_ID: "{item["project_id"]}"',
             "  script:",
             "    - python3 --version",
             "    - python3 scripts/gir_ejecutar_grupo.py",
@@ -226,7 +280,7 @@ def main():
         fail("DATOS_ORQUESTADOR_PROJECT_ID esta vacio")
 
     print("====================================")
-    print("Generando jobs de ejecucion por grupo")
+    print("Generando jobs de ejecucion por proyecto")
     print("====================================")
 
     gir_id = resolve_gir_id()
@@ -238,14 +292,18 @@ def main():
         fail(f"No existe '{campaign_path}' en datos_orquestador. Corre primero el pipeline en modo preparar (con GIR_JSON).")
 
     execution_document = json.loads(raw_existing)
-    group_ids = [g["group_id"] for g in execution_document.get("groups", [])]
+    project_jobs = collect_project_jobs(execution_document)
 
-    if not group_ids:
-        fail(f"'{campaign_path}' no tiene ningun grupo. Nada que generar.")
+    if not project_jobs:
+        fail(f"'{campaign_path}' no tiene ningun proyecto en sus grupos. Nada que generar.")
 
-    print(f"Grupos encontrados: {group_ids}")
+    groups = sorted({j["group_id"] for j in project_jobs})
+    print(f"Grupos encontrados   : {groups}")
+    print(f"Proyectos (jobs)     : {len(project_jobs)}")
+    for item in project_jobs:
+        print(f"  - {item['job_name']}  (proyecto {item['project_id']})")
 
-    content = build_child_yaml(gir_id, group_ids)
+    content = build_child_yaml(gir_id, project_jobs)
     with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
         f.write(content)
 
