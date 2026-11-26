@@ -63,7 +63,7 @@ PIPELINE_APPEAR_TIMEOUT = int(os.getenv("GIR_PIPELINE_APPEAR_TIMEOUT", "300"))  
 PIPELINE_TIMEOUT = int(os.getenv("GIR_PIPELINE_TIMEOUT", "7200"))                # s para que el pipeline termine
 CHECK_INTERVAL = int(os.getenv("GIR_CHECK_INTERVAL", "15"))
 MAX_POLL_ERRORS = int(os.getenv("GIR_MAX_POLL_ERRORS", "20"))
-SAVE_RETRIES = int(os.getenv("GIR_SAVE_RETRIES", "8"))
+SAVE_RETRIES = int(os.getenv("GIR_SAVE_RETRIES", "20"))
 
 FAILED_PIPELINE_STATES = ("failed", "canceled", "cancelled", "skipped")
 
