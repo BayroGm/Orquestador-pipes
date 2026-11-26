@@ -59,11 +59,18 @@ GIT_SSL_NO_VERIFY = os.getenv("GIT_SSL_NO_VERIFY", "false").strip().lower() in (
 SSL_CONTEXT = ssl._create_unverified_context() if GIT_SSL_NO_VERIFY else None
 
 # Modo proyecto: espera del pipeline
-PIPELINE_APPEAR_TIMEOUT = int(os.getenv("GIR_PIPELINE_APPEAR_TIMEOUT", "300"))   # s para que GitLab cree el pipeline
 PIPELINE_TIMEOUT = int(os.getenv("GIR_PIPELINE_TIMEOUT", "7200"))                # s para que el pipeline termine
 CHECK_INTERVAL = int(os.getenv("GIR_CHECK_INTERVAL", "15"))
 MAX_POLL_ERRORS = int(os.getenv("GIR_MAX_POLL_ERRORS", "20"))
 SAVE_RETRIES = int(os.getenv("GIR_SAVE_RETRIES", "20"))
+
+# La automatizacion de GIR genera varios pipelines en la rama (el de la rama
+# nueva, el que se cancela al hacer el commit, el del merge, el final).
+PIPELINES_ESPERADOS = int(os.getenv("GIR_PIPELINES_ESPERADOS", "4"))
+# Segundos que se espera un pipeline NUEVO desde el ultimo que aparecio.
+# Si en ese lapso no aparece ninguno, se toma el ultimo.
+NUEVO_PIPELINE_ESPERA = int(os.getenv("GIR_NUEVO_PIPELINE_ESPERA", "300"))
+DISCOVERY_INTERVAL = int(os.getenv("GIR_DISCOVERY_INTERVAL", "10"))
 
 FAILED_PIPELINE_STATES = ("failed", "canceled", "cancelled", "skipped")
 
@@ -376,28 +383,47 @@ def latest_pipeline_id(project_id, branch):
     return int(body[0]["id"]) if body else 0
 
 
-def find_new_pipeline(project_id, branch, baseline_id, sha):
-    """
-    Espera al pipeline que GitLab crea por la rama recien creada.
-    Solo cuenta pipelines con id mayor a la linea base (la rama se recrea desde
-    el mismo commit, asi que el sha por si solo no distingue corridas).
-    """
+def list_new_pipelines(project_id, branch, baseline_id):
+    """Pipelines de la rama con id > baseline_id, de mas viejo a mas nuevo. None si GitLab fallo."""
     encoded_project = urllib.parse.quote(str(project_id), safe="")
-    params = urllib.parse.urlencode({"ref": branch, "order_by": "id", "sort": "desc", "per_page": 20})
+    params = urllib.parse.urlencode({"ref": branch, "order_by": "id", "sort": "desc", "per_page": 50})
     url = f"{CI_API_V4_URL}/projects/{encoded_project}/pipelines?{params}"
+    status, body = api_request("GET", url, fail_on_network_error=False)
+    if status != 200 or not isinstance(body, list):
+        return None
+    return sorted((p for p in body if int(p["id"]) > baseline_id), key=lambda p: int(p["id"]))
 
-    deadline = time.time() + PIPELINE_APPEAR_TIMEOUT
+
+def describe(pipeline):
+    return f"#{pipeline['id']} ({pipeline.get('status')}) sha={str(pipeline.get('sha', ''))[:8]} {pipeline.get('web_url', '')}"
+
+
+def discover_pipelines(project_id, branch, baseline_id):
+    """
+    Espera los pipelines que la automatizacion genera en la rama recien creada.
+    Termina cuando:
+      - ya aparecieron PIPELINES_ESPERADOS, o
+      - pasaron NUEVO_PIPELINE_ESPERA segundos sin que aparezca uno nuevo.
+    Retorna la lista de pipelines vistos (de mas viejo a mas nuevo).
+    """
+    known = {}
+    last_change = time.time()
+
     while True:
-        status, body = api_request("GET", url, fail_on_network_error=False)
-        if status == 200 and isinstance(body, list):
-            candidates = [p for p in body if int(p["id"]) > baseline_id]
-            if sha:
-                candidates = [p for p in candidates if not p.get("sha") or p.get("sha") == sha]
-            if candidates:
-                return min(candidates, key=lambda p: int(p["id"]))
-        if time.time() >= deadline:
-            return None
-        time.sleep(5)
+        current = list_new_pipelines(project_id, branch, baseline_id)
+        if current is not None:
+            for pipeline in current:
+                if pipeline["id"] not in known:
+                    known[pipeline["id"]] = pipeline
+                    last_change = time.time()
+                    print(f"  Pipeline {len(known)}/{PIPELINES_ESPERADOS} detectado: {describe(pipeline)}")
+                    sys.stdout.flush()
+
+        if len(known) >= PIPELINES_ESPERADOS:
+            return sorted(known.values(), key=lambda p: int(p["id"]))
+        if time.time() - last_change >= NUEVO_PIPELINE_ESPERA:
+            return sorted(known.values(), key=lambda p: int(p["id"]))
+        time.sleep(DISCOVERY_INTERVAL)
 
 
 def print_failed_jobs(project_id, pipeline_id):
@@ -413,51 +439,71 @@ def print_failed_jobs(project_id, pipeline_id):
             print(f"  - {j.get('name')}: {j.get('status')} ({j.get('failure_reason') or '-'}) {j.get('web_url', '')}")
 
 
-def wait_for_pipeline(project_id, pipeline_id):
+def wait_for_pipeline(project_id, branch, baseline_id, pipeline):
     """
-    Espera a que el pipeline termine.
+    Sigue el ULTIMO pipeline de la rama hasta que termina.
+    - Si aparece uno mas nuevo mientras espera, cambia a ese.
+    - Al terminar, si aun no se han visto PIPELINES_ESPERADOS, espera
+      NUEVO_PIPELINE_ESPERA segundos por uno mas nuevo antes de dar el resultado.
     Retorna (resultado, pipeline) con resultado en:
     success | failed | canceled | skipped | timeout | error
     """
-    encoded_project = urllib.parse.quote(str(project_id), safe="")
-    url = f"{CI_API_V4_URL}/projects/{encoded_project}/pipelines/{pipeline_id}"
-
     start = time.time()
+    seen = {pipeline["id"]}
+    current = pipeline
     last_status = None
+    terminal_since = None
     errors = 0
-    pipeline = {}
 
     while True:
+        encoded_project = urllib.parse.quote(str(project_id), safe="")
+        url = f"{CI_API_V4_URL}/projects/{encoded_project}/pipelines/{current['id']}"
         status_code, body = api_request("GET", url, fail_on_network_error=False)
 
         if status_code in (401, 403, 404):
-            print(f"ERROR: sin acceso al pipeline {pipeline_id} (HTTP {status_code})")
-            return "error", pipeline
+            print(f"ERROR: sin acceso al pipeline {current['id']} (HTTP {status_code})")
+            return "error", current
 
         if status_code != 200 or not isinstance(body, dict):
             errors += 1
             print(f"WARN: no se pudo consultar el pipeline ({errors}/{MAX_POLL_ERRORS})")
             if errors >= MAX_POLL_ERRORS:
-                return "error", pipeline
+                return "error", current
         else:
             errors = 0
-            pipeline = body
-            current = str(body.get("status", "")).lower()
+            current = body
+            status = str(body.get("status", "")).lower()
 
-            if current != last_status:
-                elapsed = int(time.time() - start)
-                note = " (esperando accion manual)" if current == "manual" else ""
-                print(f"Pipeline {pipeline_id}: {current}{note} (elapsed={elapsed}s)")
-                last_status = current
+            if status != last_status:
+                note = " (esperando accion manual)" if status == "manual" else ""
+                print(f"Pipeline {current['id']}: {status}{note} (elapsed={int(time.time() - start)}s)")
+                last_status = status
                 sys.stdout.flush()
 
-            if current == "success":
-                return "success", pipeline
-            if current in FAILED_PIPELINE_STATES:
-                return ("canceled" if current == "cancelled" else current), pipeline
+            newer = list_new_pipelines(project_id, branch, baseline_id) or []
+            for p in newer:
+                seen.add(p["id"])
+            latest = newer[-1] if newer else None
+            if latest is not None and int(latest["id"]) > int(current["id"]):
+                print(f"Aparecio un pipeline mas nuevo -> se sigue {describe(latest)}")
+                current, last_status, terminal_since = latest, None, None
+                continue
+
+            terminal = status == "success" or status in FAILED_PIPELINE_STATES
+            if terminal:
+                if len(seen) >= PIPELINES_ESPERADOS:
+                    return ("canceled" if status == "cancelled" else status), current
+                if terminal_since is None:
+                    terminal_since = time.time()
+                    print(f"Se han visto {len(seen)}/{PIPELINES_ESPERADOS} pipelines; "
+                          f"se espera hasta {NUEVO_PIPELINE_ESPERA}s por uno nuevo...")
+                elif time.time() - terminal_since >= NUEVO_PIPELINE_ESPERA:
+                    return ("canceled" if status == "cancelled" else status), current
+            else:
+                terminal_since = None
 
         if time.time() - start >= PIPELINE_TIMEOUT:
-            return "timeout", pipeline
+            return "timeout", current
         time.sleep(CHECK_INTERVAL)
 
 
@@ -514,21 +560,28 @@ def run_project_mode():
 
     branch_info = dict(entry["gir_branch"])
 
-    # ── 2. Pipeline que genero la rama ──
-    print(f"\nEsperando el pipeline de '{branch_name}' (max {PIPELINE_APPEAR_TIMEOUT}s)...")
-    pipeline = find_new_pipeline(project_id, branch_name, baseline_id, sha)
+    # ── 2. Pipelines que genera la automatizacion en la rama ──
+    print(f"\nEsperando pipelines de '{branch_name}' "
+          f"(hasta {PIPELINES_ESPERADOS}; maximo {NUEVO_PIPELINE_ESPERA}s sin que aparezca uno nuevo)...")
+    pipelines = discover_pipelines(project_id, branch_name, baseline_id)
 
-    if pipeline is None:
+    if not pipelines:
         message = (
             f"GitLab no creo ningun pipeline para la rama '{branch_name}' "
-            f"en {PIPELINE_APPEAR_TIMEOUT}s (revisa workflow:rules del proyecto)"
+            f"en {NUEVO_PIPELINE_ESPERA}s (revisa workflow:rules del proyecto)"
         )
         print(f"ERROR: {message}")
         mark_failed(message)
         sys.exit(1)
 
+    if len(pipelines) < PIPELINES_ESPERADOS:
+        print(f"AVISO: solo se detectaron {len(pipelines)} de {PIPELINES_ESPERADOS} pipelines esperados; "
+              f"se toma el ultimo.")
+
+    pipeline = pipelines[-1]
     pipeline_id = pipeline["id"]
-    print(f"Pipeline encontrado: id={pipeline_id} url={pipeline.get('web_url')}")
+    seen_ids = [p["id"] for p in pipelines]
+    print(f"\nSe toma el ULTIMO pipeline: {describe(pipeline)}")
 
     def mark_running(d):
         g, e = find_group_and_project(d)
@@ -540,15 +593,18 @@ def run_project_mode():
             "id": pipeline_id,
             "url": pipeline.get("web_url"),
             "status": "running",
+            "pipelines_vistos": seen_ids,
             "started_at": now_iso(),
             "finished_at": None,
         }
 
     update_campaign_document(mark_running, f"chore(gir): {GIR_PROJECT_ID} pipeline {pipeline_id} ({GIR_ID}/{ID_GROUP})")
 
-    # ── 3. Esperar el pipeline ──
+    # ── 3. Esperar el ultimo pipeline ──
     print("")
-    result, final = wait_for_pipeline(project_id, pipeline_id)
+    result, final = wait_for_pipeline(project_id, branch_name, baseline_id, pipeline)
+    pipeline = final or pipeline
+    pipeline_id = pipeline["id"]
     if result in FAILED_PIPELINE_STATES or result == "canceled":
         print_failed_jobs(project_id, pipeline_id)
 
