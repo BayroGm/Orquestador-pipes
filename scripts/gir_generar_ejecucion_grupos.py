@@ -79,7 +79,8 @@ PROPAGATED_VARS = (
     "CAMPAIGN_TARGET_BRANCH",
     # Ajustes opcionales del monitoreo (solo se propagan si estan definidos)
     "GIR_PIPELINE_TIMEOUT",
-    "GIR_PIPELINE_APPEAR_TIMEOUT",
+    "GIR_PIPELINES_ESPERADOS",
+    "GIR_NUEVO_PIPELINE_ESPERA",
     "GIR_CHECK_INTERVAL",
     "GIR_SAVE_RETRIES",
 )
