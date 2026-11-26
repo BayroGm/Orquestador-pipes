@@ -6,7 +6,13 @@ Variables: PROJECT_ID, PIPELINE_ID, JOB_NAME, JOB_ID (fallback), PROJECT_NAME.
 Sigue al job por nombre dentro del pipeline, asi que si lo reintentan toma el
 job mas reciente. Imprime solo cuando algo cambia.
 
-Salida: 0 = SUCCESS | 1 = FAILED / CANCELED / SKIPPED / sin acceso.
+NUEVO (opcional): PLAY_JOB=true
+  Si el job esta en "manual", le hace PLAY (una sola vez) y despues lo vigila
+  hasta que termine. Si el job ya esta corriendo, terminado o reintentado NO
+  le hace play. Sin PLAY_JOB (o con false) el comportamiento es el de siempre:
+  espera a que alguien lo ejecute a mano.
+
+Salida: 0 = SUCCESS | 1 = FAILED / CANCELED / SKIPPED / sin acceso / play rechazado.
 Solo usa libreria estandar.
 """
 import json
@@ -29,6 +35,8 @@ PROJECT_NAME = os.getenv("PROJECT_NAME", PROJECT_ID).strip()
 CHECK_INTERVAL = int(os.getenv("CHECK_INTERVAL", "15"))
 TRACE_LINES = int(os.getenv("TRACE_LINES", "20"))
 MAX_ERRORS = int(os.getenv("MAX_ERRORS", "20"))     # consultas seguidas fallidas antes de abandonar
+PLAY_JOB = os.getenv("PLAY_JOB", "false").strip().lower() in ("true", "1", "yes")
+MAX_PLAY_ERRORS = int(os.getenv("MAX_PLAY_ERRORS", "3"))   # intentos de play fallidos (red / 5xx) antes de abandonar
 
 CTX = ssl._create_unverified_context()
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -54,6 +62,24 @@ def api(path, params=None, raw=False):
         return err.code, None
     except (urllib.error.URLError, OSError, ValueError):
         return 0, None
+
+
+def api_post(path):
+    """POST sin cuerpo (play). Retorna (codigo, json | None)."""
+    url = f"{API}/{path.lstrip('/')}"
+    req = urllib.request.Request(url, data=b"", headers={"PRIVATE-TOKEN": ACCESS_TOKEN}, method="POST")
+    try:
+        with urllib.request.urlopen(req, context=CTX, timeout=30) as resp:
+            status = resp.status
+            body = resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as err:
+        return err.code, None
+    except (urllib.error.URLError, OSError):
+        return 0, None
+    try:
+        return status, json.loads(body or "null")
+    except ValueError:
+        return status, None
 
 
 def pipeline_jobs():
@@ -93,6 +119,7 @@ def main():
             fail(f"Falta {var}")
 
     header_shown, last_status, last_prev, errors = False, "", None, 0
+    played, play_errors = False, 0
     while True:
         code, jobs = pipeline_jobs()
         if jobs is None:
@@ -122,8 +149,43 @@ def main():
             print(f"Pipeline: {PIPELINE_ID}")
             print(f"Estado:   {status}")
             print(f"Link:     {job.get('web_url') or 'no disponible'}")
+            print(f"Play:     {'SI (si esta en manual)' if PLAY_JOB else 'NO (solo vigila)'}")
             print("=" * 44 + "\n")
             header_shown = True
+
+        # ── PLAY (opcional): solo si esta en manual y una sola vez ──
+        if status == "manual" and PLAY_JOB:
+            if played:
+                # GitLab aun lo muestra en manual unos segundos despues del play
+                sys.stdout.flush()
+                time.sleep(CHECK_INTERVAL)
+                continue
+            pcode, pdata = api_post(f"projects/{PROJECT_ID}/jobs/{job['id']}/play")
+            if pcode in (200, 201):
+                played = True
+                status = str((pdata or {}).get("status") or "pending")
+                print(f"{JOB_NAME}: PLAY ejecutado (job {job['id']}); ahora esta '{status}'")
+                if status == "manual":              # la respuesta aun no refleja el cambio
+                    sys.stdout.flush()
+                    time.sleep(CHECK_INTERVAL)
+                    continue
+            elif pcode == 400:
+                # "Unplayable Job": alguien lo ejecuto justo antes; se sigue vigilando
+                played = True
+                print(f"{JOB_NAME}: el job ya no estaba en manual (HTTP 400); se sigue vigilando")
+                sys.stdout.flush()
+                time.sleep(CHECK_INTERVAL)
+                continue
+            elif pcode in (401, 403):
+                fail(f"{JOB_NAME}: el token no tiene permiso para ejecutar este job (HTTP {pcode}). "
+                     "Revisa permisos del token / entorno protegido.")
+            else:
+                play_errors += 1
+                print(f"WARN: no se pudo hacer play (HTTP {pcode}) intento {play_errors}/{MAX_PLAY_ERRORS}")
+                if play_errors >= MAX_PLAY_ERRORS:
+                    fail(f"{JOB_NAME}: no fue posible ejecutar el job (HTTP {pcode})")
+                time.sleep(CHECK_INTERVAL)
+                continue
 
         # Jobs anteriores en proceso mientras el deploy aun no inicia
         if status in NOT_STARTED:
