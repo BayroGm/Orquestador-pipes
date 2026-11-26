@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""
+Pipeline GIR AUXILIAR - job de SEGUIMIENTO de un deploy-prd* (uno por job).
+
+Lo genera gir_planificar_seguimiento.py dentro del child pipeline
+"seguimiento-deploy", agrupado por stage (sala-a / sala-b). Este job SOLO
+VIGILA: nunca hace play ni dispara nada. Termina en verde si el deploy-prd*
+termino en success y en rojo si no.
+
+Variables:
+  GIR_PROJECT_ID   project_id del proyecto de aplicacion
+  MERGE_SHA        commit del merge del MR GIR en la rama principal del proyecto
+  MERGE_REF        (opcional) rama destino del MR (ej: main). Si viene, solo se
+                   consideran pipelines de ESA rama con ese commit
+                   (GIR_DEPLOY_FILTRAR_REF=false lo desactiva)
+  DEPLOY_JOB_NAME  (opcional) nombre del job a vigilar (ej: deploy-prd-8)
+                   Si falta, descubre los deploy-prd* del proyecto y vigila todos.
+  DEPLOY_SALA      A | B (solo informativo en el log)
+  PROJECT_NAME     (opcional) nombre del proyecto para el log
+  MOTIVO_FALLO     (opcional) si viene, el job solo imprime el motivo y falla
+
+Como encuentra el job (se recalcula en CADA consulta, por eso un RETRY del job
+vuelve a tomar el estado actual sin recordar nada):
+  1. Pipelines del proyecto con sha == MERGE_SHA (el mas nuevo primero).
+  2. Jobs de ese pipeline y de sus pipelines hijos (bridges) hasta
+     GIR_DEPLOY_DEPTH niveles (por defecto 1: el hijo "Launch").
+  3. Si hay varios jobs con ese nombre se toma el mas superficial y mas nuevo
+     (si reintentaron el job en el proyecto, se toma el reintento).
+  4. Si el pipeline mas nuevo todavia no termino y aun no tiene el job, espera
+     (no usa un pipeline viejo con resultado viejo).
+
+Estados: success -> verde | failed / canceled / skipped -> rojo |
+         manual / created / pending / running ... -> sigue vigilando.
+
+Solo libreria estandar.
+"""
+import json
+import os
+import re
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+CI_API_V4_URL = os.getenv("CI_API_V4_URL", "").strip().rstrip("/")
+ACCESS_TOKEN = os.getenv("ACCESS_TOKEN", "").strip()
+
+GIR_PROJECT_ID = os.getenv("GIR_PROJECT_ID", "").strip()
+MERGE_SHA = os.getenv("MERGE_SHA", "").strip()
+# Rama destino del MR en el proyecto (ej: main). Solo se aceptan pipelines de esa rama.
+MERGE_REF = os.getenv("MERGE_REF", "").strip()
+FILTRAR_REF = os.getenv("GIR_DEPLOY_FILTRAR_REF", "true").strip().lower() in ("true", "1", "yes")
+DEPLOY_JOB_NAME = os.getenv("DEPLOY_JOB_NAME", "").strip()
+DEPLOY_SALA = os.getenv("DEPLOY_SALA", "").strip()
+PROJECT_NAME = os.getenv("PROJECT_NAME", "").strip() or GIR_PROJECT_ID
+MOTIVO_FALLO = os.getenv("MOTIVO_FALLO", "").strip()
+MOTIVO_AVISO = os.getenv("MOTIVO_AVISO", "").strip()
+
+DEPLOY_PREFIX = os.getenv("GIR_DEPLOY_PREFIX", "deploy-prd").strip().lower()
+SALA_B_MARCA = os.getenv("GIR_SALA_B_MARCA", "prdsb").strip().lower()
+MAX_DEPTH = int(os.getenv("GIR_DEPLOY_DEPTH", "1"))
+CHECK_INTERVAL = int(os.getenv("GIR_DEPLOY_CHECK_INTERVAL", "20"))
+TIMEOUT = int(os.getenv("GIR_DEPLOY_TIMEOUT", "7200"))
+DISCOVER_TIMEOUT = int(os.getenv("GIR_DEPLOY_DESCUBRIR_TIMEOUT", "120"))
+MAX_ERRORS = int(os.getenv("GIR_DEPLOY_MAX_ERRORS", "20"))
+TRACE_LINES = int(os.getenv("GIR_DEPLOY_TRACE_LINES", "20"))
+
+GIT_SSL_NO_VERIFY = os.getenv("GIT_SSL_NO_VERIFY", "false").strip().lower() in ("true", "1", "yes")
+SSL_CONTEXT = ssl._create_unverified_context() if GIT_SSL_NO_VERIFY else None
+
+TERMINAL_PIPELINE = {"success", "failed", "canceled", "cancelled", "skipped"}
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def fail(message):
+    print(f"ERROR: {message}")
+    sys.exit(1)
+
+
+def classify_sala(job_name):
+    return "B" if SALA_B_MARCA and SALA_B_MARCA in str(job_name).lower() else "A"
+
+
+def is_deploy_job(job_name):
+    return str(job_name).lower().startswith(DEPLOY_PREFIX)
+
+
+# ─────────────────────────────────────────
+# API (nunca termina el script: devuelve codigo + cuerpo)
+# ─────────────────────────────────────────
+
+def api(path, params=None, raw=False):
+    url = f"{CI_API_V4_URL}/{path.lstrip('/')}"
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
+    request = urllib.request.Request(url, headers={"PRIVATE-TOKEN": ACCESS_TOKEN})
+    try:
+        with urllib.request.urlopen(request, context=SSL_CONTEXT, timeout=30) as response:
+            body = response.read().decode("utf-8", "replace")
+            return response.status, (body if raw else json.loads(body or "null"))
+    except urllib.error.HTTPError as e:
+        return e.code, None
+    except (urllib.error.URLError, OSError, ValueError):
+        return 0, None
+
+
+def paged(path, params=None):
+    """Todas las paginas. Retorna (codigo, items) con items=None si GitLab fallo."""
+    items, page = [], 1
+    while True:
+        query = dict(params or {})
+        query.update({"per_page": 100, "page": page})
+        code, data = api(path, query)
+        if code != 200 or not isinstance(data, list):
+            return code, None
+        items.extend(data)
+        if len(data) < 100:
+            return 200, items
+        page += 1
+
+
+def collect_jobs(project_id, pipeline_id, depth=0, seen=None):
+    """
+    Jobs del pipeline y de sus pipelines hijos (bridges) hasta MAX_DEPTH.
+    Cada job lleva _project_id y _depth. Retorna None si GitLab fallo.
+    """
+    seen = seen if seen is not None else set()
+    key = (str(project_id), str(pipeline_id))
+    if key in seen:
+        return []
+    seen.add(key)
+
+    _code, items = paged(f"projects/{project_id}/pipelines/{pipeline_id}/jobs")
+    if items is None:
+        return None
+    jobs = []
+    for job in items:
+        job["_project_id"] = project_id
+        job["_depth"] = depth
+        jobs.append(job)
+
+    if depth < MAX_DEPTH:
+        _code, bridges = paged(f"projects/{project_id}/pipelines/{pipeline_id}/bridges")
+        if bridges is None:
+            return None
+        for bridge in bridges:
+            downstream = bridge.get("downstream_pipeline") or {}
+            if not downstream.get("id"):
+                continue
+            sub = collect_jobs(downstream.get("project_id", project_id), downstream["id"], depth + 1, seen)
+            if sub is None:
+                return None
+            jobs.extend(sub)
+    return jobs
+
+
+def list_roots(project_id, sha, ref=""):
+    """
+    Pipelines del proyecto con ese sha (y de esa rama, si se indica), del mas
+    nuevo al mas viejo. None si GitLab fallo.
+    """
+    params = {"sha": sha, "order_by": "id", "sort": "desc", "per_page": 10}
+    if ref and FILTRAR_REF:
+        params["ref"] = ref
+    code, data = api(f"projects/{project_id}/pipelines", params)
+    if code != 200 or not isinstance(data, list):
+        return None
+    return data
+
+
+def best(matches):
+    return min(matches, key=lambda j: (j["_depth"], -int(j["id"])))
+
+
+def resolve_jobs(project_id, sha, names, ref=""):
+    """
+    {nombre: job | None} o None si GitLab fallo.
+    Toma el pipeline mas nuevo que ya tenga el job; si el mas nuevo aun no termina
+    y todavia no lo tiene, espera (None) en vez de usar un pipeline viejo.
+    """
+    roots = list_roots(project_id, sha, ref)
+    if roots is None:
+        return None
+    cache = {}
+    found = {}
+    for name in names:
+        found[name] = None
+        for root in roots:
+            if root["id"] not in cache:
+                cache[root["id"]] = collect_jobs(project_id, root["id"])
+            jobs = cache[root["id"]]
+            if jobs is None:
+                return None
+            matches = [j for j in jobs if j.get("name") == name]
+            if matches:
+                found[name] = best(matches)
+                found[name]["_root"] = root
+                break
+            if str(root.get("status", "")).lower() not in TERMINAL_PIPELINE:
+                break
+    return found
+
+
+def discover(project_id, sha, ref=""):
+    """
+    deploy-prd* del pipeline mas nuevo que los tenga.
+    Retorna (jobs_por_nombre | None si GitLab fallo, sin_deploy_definitivo).
+    """
+    roots = list_roots(project_id, sha, ref)
+    if roots is None:
+        return None, False
+    for root in roots:
+        jobs = collect_jobs(project_id, root["id"])
+        if jobs is None:
+            return None, False
+        by_name = {}
+        for job in jobs:
+            if is_deploy_job(job.get("name", "")):
+                by_name.setdefault(job["name"], []).append(job)
+        if by_name:
+            return {n: best(v) for n, v in by_name.items()}, False
+        if str(root.get("status", "")).lower() not in TERMINAL_PIPELINE:
+            return {}, False
+    return {}, bool(roots)
+
+
+# ─────────────────────────────────────────
+# Detalle de fallos
+# ─────────────────────────────────────────
+
+def trace_tail(project_id, job_id):
+    code, trace = api(f"projects/{project_id}/jobs/{job_id}/trace", raw=True)
+    if code != 200 or not trace:
+        return []
+    lines = [ANSI.sub("", line) for line in trace.splitlines()]
+    lines = [l for l in lines if l.strip() and not re.search(r"section_(start|end):|Cleaning up project directory", l)]
+    return lines[-TRACE_LINES:]
+
+
+def print_failed_siblings(project_id, pipeline_id, exclude_id):
+    _code, jobs = paged(f"projects/{project_id}/pipelines/{pipeline_id}/jobs")
+    bad = [j for j in (jobs or []) if j.get("status") in ("failed", "canceled") and str(j["id"]) != str(exclude_id)]
+    if bad:
+        print("\nJobs fallidos en el mismo pipeline:")
+        for j in bad:
+            print(f"- {j['name']}: {j['status']} ({j.get('failure_reason') or '-'}) {j.get('web_url', '')}")
+
+
+# ─────────────────────────────────────────
+# Descubrimiento y seguimiento
+# ─────────────────────────────────────────
+
+def discover_names():
+    deadline = time.time() + DISCOVER_TIMEOUT
+    print(f"Sin DEPLOY_JOB_NAME: se buscan los {DEPLOY_PREFIX}* del merge {MERGE_SHA[:8]} en '{MERGE_REF or 'cualquier rama'}' (max {DISCOVER_TIMEOUT}s)...")
+    errors = 0
+    while True:
+        found, final = discover(GIR_PROJECT_ID, MERGE_SHA, MERGE_REF)
+        if found is None:
+            errors += 1
+            if errors >= MAX_ERRORS:
+                fail("No fue posible consultar GitLab")
+        elif found:
+            names = sorted(found)
+            print(f"Encontrados: {', '.join(names)}")
+            return names
+        elif final:
+            fail(f"El pipeline del merge {MERGE_SHA[:8]} termino y no tiene jobs {DEPLOY_PREFIX}*")
+        if time.time() >= deadline:
+            fail(f"No aparecio ningun job {DEPLOY_PREFIX}* en {DISCOVER_TIMEOUT}s")
+        time.sleep(CHECK_INTERVAL)
+
+
+def track(names):
+    start = time.time()
+    last = {}
+    results = {}
+    errors = 0
+
+    while True:
+        found = resolve_jobs(GIR_PROJECT_ID, MERGE_SHA, names, MERGE_REF)
+        if found is None:
+            errors += 1
+            print(f"WARN: no se pudo consultar GitLab ({errors}/{MAX_ERRORS})")
+            if errors >= MAX_ERRORS:
+                fail(f"No fue posible consultar GitLab ({errors} intentos seguidos)")
+            time.sleep(CHECK_INTERVAL)
+            continue
+        errors = 0
+
+        for name in names:
+            if name in results:
+                continue
+            job = found.get(name)
+            if job is None:
+                if last.get(name) != "none":
+                    print(f"{name}: todavia no existe en el pipeline del merge; se espera...")
+                    last[name] = "none"
+                continue
+
+            status = str(job.get("status", "")).lower()
+            key = f"{job['id']}:{status}"
+            if last.get(name) == key and status not in ("success", "failed", "canceled", "cancelled", "skipped"):
+                continue
+            if last.get(name) != key and not str(last.get(name, "")).startswith(f"{job['id']}:"):
+                print(f"\n{'=' * 44}\nProyecto : {PROJECT_NAME}\nJob      : {name}  (sala {classify_sala(name)})"
+                      f"\nPipeline : {job.get('pipeline', {}).get('id', '?')}\nLink     : {job.get('web_url') or 'no disponible'}\n{'=' * 44}\n")
+            last[name] = key
+
+            if status == "success":
+                print(f"{name}: SUCCESS")
+                results[name] = "success"
+            elif status == "failed":
+                print(f"{name}: FAILED")
+                if job.get("failure_reason"):
+                    print(f"Razon GitLab: {job['failure_reason']}")
+                tail = trace_tail(job["_project_id"], job["id"])
+                if tail:
+                    print("\nMotivo del fallo (ultimas lineas del trace):\n" + "-" * 44)
+                    print("\n".join(tail))
+                    print("-" * 44)
+                results[name] = "failed"
+            elif status in ("canceled", "cancelled"):
+                print(f"{name}: CANCELED")
+                print_failed_siblings(job["_project_id"], job.get("pipeline", {}).get("id"), job["id"])
+                results[name] = "canceled"
+            elif status == "skipped":
+                print(f"{name}: SKIPPED (no se ejecuto; normalmente un job previo fallo)")
+                print_failed_siblings(job["_project_id"], job.get("pipeline", {}).get("id"), job["id"])
+                results[name] = "skipped"
+            elif status == "manual":
+                print(f"{name}: esperando ejecucion manual...")
+            elif status == "running":
+                print(f"{name}: en ejecucion...")
+            else:
+                print(f"{name}: aun no esta listo ({status})...")
+        sys.stdout.flush()
+
+        if all(n in results for n in names):
+            break
+        if time.time() - start >= TIMEOUT:
+            pending = [n for n in names if n not in results]
+            print(f"\nERROR: timeout ({TIMEOUT}s) esperando: {', '.join(pending)}")
+            sys.exit(1)
+        time.sleep(CHECK_INTERVAL)
+
+    print("\nResumen: " + ", ".join(f"{n}={r}" for n, r in results.items()))
+    sys.exit(0 if all(r == "success" for r in results.values()) else 1)
+
+
+def main():
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except Exception:
+        pass
+
+    if MOTIVO_FALLO:
+        fail(MOTIVO_FALLO)
+
+    for var, val in (("CI_API_V4_URL", CI_API_V4_URL), ("ACCESS_TOKEN", ACCESS_TOKEN),
+                     ("GIR_PROJECT_ID", GIR_PROJECT_ID), ("MERGE_SHA", MERGE_SHA)):
+        if not val:
+            fail(f"Falta {var}")
+
+    if MOTIVO_AVISO:
+        print(f"AVISO del planificador: {MOTIVO_AVISO}")
+    print(f"Seguimiento de deploy | proyecto {PROJECT_NAME} ({GIR_PROJECT_ID}) | merge {MERGE_SHA[:8]} en '{MERGE_REF or 'cualquier rama'}' | sala {DEPLOY_SALA or '?'}")
+    names = [DEPLOY_JOB_NAME] if DEPLOY_JOB_NAME else discover_names()
+    track(names)
+
+
+if __name__ == "__main__":
+    main()
