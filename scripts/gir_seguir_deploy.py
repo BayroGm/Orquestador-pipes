@@ -3,9 +3,15 @@
 Pipeline GIR AUXILIAR - job de SEGUIMIENTO de un deploy-prd* (uno por job).
 
 Lo genera gir_planificar_seguimiento.py dentro del child pipeline
-"seguimiento-deploy", agrupado por stage (sala-a / sala-b). Este job SOLO
-VIGILA: nunca hace play ni dispara nada. Termina en verde si el deploy-prd*
-termino en success y en rojo si no.
+"seguimiento-deploy", agrupado por stage (sala-a / sala-b). El job es MANUAL:
+GitLab muestra el boton de play en cada job y en el stage (play de todos).
+
+Al darle play este job:
+  1. Busca el deploy-prd* en el pipeline del merge del proyecto (rama principal).
+  2. Si el deploy-prd* esta en "manual", le hace PLAY (una sola vez).
+     Si ya esta corriendo, terminado o reintentado, NO le hace play.
+  3. Lo vigila hasta que termine: success -> verde | failed / canceled /
+     skipped -> rojo.
 
 Variables:
   GIR_PROJECT_ID   project_id del proyecto de aplicacion
@@ -18,10 +24,13 @@ Variables:
   DEPLOY_SALA      A | B (solo informativo en el log)
   PROJECT_NAME     (opcional) nombre del proyecto para el log
   MOTIVO_FALLO     (opcional) si viene, el job solo imprime el motivo y falla
+  MOTIVO_AVISO     (opcional) aviso del planificador, solo se imprime
+  GIR_DEPLOY_PLAY  true (por defecto) | false -> con false NO hace play: espera
+                   a que alguien ejecute el deploy-prd* a mano y solo lo vigila
 
 Como encuentra el job (se recalcula en CADA consulta, por eso un RETRY del job
 vuelve a tomar el estado actual sin recordar nada):
-  1. Pipelines del proyecto con sha == MERGE_SHA (el mas nuevo primero).
+  1. Pipelines del proyecto con sha == MERGE_SHA (y rama == MERGE_REF).
   2. Jobs de ese pipeline y de sus pipelines hijos (bridges) hasta
      GIR_DEPLOY_DEPTH niveles (por defecto 1: el hijo "Launch").
   3. Si hay varios jobs con ese nombre se toma el mas superficial y mas nuevo
@@ -29,8 +38,9 @@ vuelve a tomar el estado actual sin recordar nada):
   4. Si el pipeline mas nuevo todavia no termino y aun no tiene el job, espera
      (no usa un pipeline viejo con resultado viejo).
 
-Estados: success -> verde | failed / canceled / skipped -> rojo |
-         manual / created / pending / running ... -> sigue vigilando.
+Retry: si el deploy ya paso -> verde sin hacer nada; si fallo -> sigue en rojo
+(NO se vuelve a ejecutar); si esta en manual -> play y tracking; si esta
+pendiente o corriendo -> vuelve a vigilarlo.
 
 Solo libreria estandar.
 """
@@ -49,7 +59,6 @@ ACCESS_TOKEN = os.getenv("ACCESS_TOKEN", "").strip()
 
 GIR_PROJECT_ID = os.getenv("GIR_PROJECT_ID", "").strip()
 MERGE_SHA = os.getenv("MERGE_SHA", "").strip()
-# Rama destino del MR en el proyecto (ej: main). Solo se aceptan pipelines de esa rama.
 MERGE_REF = os.getenv("MERGE_REF", "").strip()
 FILTRAR_REF = os.getenv("GIR_DEPLOY_FILTRAR_REF", "true").strip().lower() in ("true", "1", "yes")
 DEPLOY_JOB_NAME = os.getenv("DEPLOY_JOB_NAME", "").strip()
@@ -57,6 +66,7 @@ DEPLOY_SALA = os.getenv("DEPLOY_SALA", "").strip()
 PROJECT_NAME = os.getenv("PROJECT_NAME", "").strip() or GIR_PROJECT_ID
 MOTIVO_FALLO = os.getenv("MOTIVO_FALLO", "").strip()
 MOTIVO_AVISO = os.getenv("MOTIVO_AVISO", "").strip()
+PLAY = os.getenv("GIR_DEPLOY_PLAY", "true").strip().lower() in ("true", "1", "yes")
 
 DEPLOY_PREFIX = os.getenv("GIR_DEPLOY_PREFIX", "deploy-prd").strip().lower()
 SALA_B_MARCA = os.getenv("GIR_SALA_B_MARCA", "prdsb").strip().lower()
@@ -71,6 +81,7 @@ GIT_SSL_NO_VERIFY = os.getenv("GIT_SSL_NO_VERIFY", "false").strip().lower() in (
 SSL_CONTEXT = ssl._create_unverified_context() if GIT_SSL_NO_VERIFY else None
 
 TERMINAL_PIPELINE = {"success", "failed", "canceled", "cancelled", "skipped"}
+FINAL_JOB = ("success", "failed", "canceled", "cancelled", "skipped")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
@@ -102,6 +113,27 @@ def api(path, params=None, raw=False):
             return response.status, (body if raw else json.loads(body or "null"))
     except urllib.error.HTTPError as e:
         return e.code, None
+    except (urllib.error.URLError, OSError, ValueError):
+        return 0, None
+
+
+def play_job(project_id, job_id):
+    """POST /jobs/:id/play. Retorna (codigo, cuerpo | texto del error)."""
+    url = f"{CI_API_V4_URL}/projects/{project_id}/jobs/{job_id}/play"
+    request = urllib.request.Request(url, data=b"", headers={"PRIVATE-TOKEN": ACCESS_TOKEN}, method="POST")
+    try:
+        with urllib.request.urlopen(request, context=SSL_CONTEXT, timeout=30) as response:
+            body = response.read().decode("utf-8", "replace")
+            try:
+                return response.status, json.loads(body or "null")
+            except ValueError:
+                return response.status, None
+    except urllib.error.HTTPError as e:
+        try:
+            text = e.read().decode("utf-8", "replace")[:300]
+        except Exception:
+            text = ""
+        return e.code, text
     except (urllib.error.URLError, OSError, ValueError):
         return 0, None
 
@@ -249,12 +281,13 @@ def print_failed_siblings(project_id, pipeline_id, exclude_id):
 
 
 # ─────────────────────────────────────────
-# Descubrimiento y seguimiento
+# Descubrimiento, play y seguimiento
 # ─────────────────────────────────────────
 
 def discover_names():
     deadline = time.time() + DISCOVER_TIMEOUT
-    print(f"Sin DEPLOY_JOB_NAME: se buscan los {DEPLOY_PREFIX}* del merge {MERGE_SHA[:8]} en '{MERGE_REF or 'cualquier rama'}' (max {DISCOVER_TIMEOUT}s)...")
+    print(f"Sin DEPLOY_JOB_NAME: se buscan los {DEPLOY_PREFIX}* del merge {MERGE_SHA[:8]} "
+          f"en '{MERGE_REF or 'cualquier rama'}' (max {DISCOVER_TIMEOUT}s)...")
     errors = 0
     while True:
         found, final = discover(GIR_PROJECT_ID, MERGE_SHA, MERGE_REF)
@@ -273,10 +306,33 @@ def discover_names():
         time.sleep(CHECK_INTERVAL)
 
 
+def try_play(name, job, results, played):
+    """
+    Si el deploy esta en manual, le hace play UNA sola vez.
+    Retorna el status a usar despues del intento (o None si debe pasar al siguiente job).
+    """
+    played.add(name)
+    code, body = play_job(job["_project_id"], job["id"])
+    if code in (200, 201):
+        new_status = str(body.get("status") or "pending").lower() if isinstance(body, dict) else "pending"
+        print(f"{name}: PLAY ejecutado (job {job['id']}); ahora esta '{new_status}'")
+        return new_status
+    if code == 400:
+        # "Unplayable Job": alguien lo ejecuto justo antes; se sigue vigilando
+        print(f"{name}: el job ya no estaba en manual (HTTP 400); se sigue vigilando")
+        return "pending"
+    print(f"{name}: NO se pudo hacer play (HTTP {code}) {body or ''}")
+    if code in (401, 403):
+        print("  El token no tiene permiso para ejecutar este job (revisa permisos / entorno protegido).")
+    results[name] = "play_failed"
+    return None
+
+
 def track(names):
     start = time.time()
     last = {}
     results = {}
+    played = set()
     errors = 0
 
     while True:
@@ -302,12 +358,19 @@ def track(names):
 
             status = str(job.get("status", "")).lower()
             key = f"{job['id']}:{status}"
-            if last.get(name) == key and status not in ("success", "failed", "canceled", "cancelled", "skipped"):
+            if last.get(name) == key and status not in FINAL_JOB:
                 continue
-            if last.get(name) != key and not str(last.get(name, "")).startswith(f"{job['id']}:"):
+            if not str(last.get(name, "")).startswith(f"{job['id']}:"):
                 print(f"\n{'=' * 44}\nProyecto : {PROJECT_NAME}\nJob      : {name}  (sala {classify_sala(name)})"
                       f"\nPipeline : {job.get('pipeline', {}).get('id', '?')}\nLink     : {job.get('web_url') or 'no disponible'}\n{'=' * 44}\n")
             last[name] = key
+
+            # ── Play del deploy (una sola vez, solo si esta en manual) ──
+            if status == "manual" and PLAY and name not in played:
+                status = try_play(name, job, results, played)
+                if status is None:
+                    continue
+                last[name] = f"{job['id']}:{status}"
 
             if status == "success":
                 print(f"{name}: SUCCESS")
@@ -331,7 +394,7 @@ def track(names):
                 print_failed_siblings(job["_project_id"], job.get("pipeline", {}).get("id"), job["id"])
                 results[name] = "skipped"
             elif status == "manual":
-                print(f"{name}: esperando ejecucion manual...")
+                print(f"{name}: esperando ejecucion manual (GIR_DEPLOY_PLAY=false: no se hace play)...")
             elif status == "running":
                 print(f"{name}: en ejecucion...")
             else:
@@ -366,7 +429,8 @@ def main():
 
     if MOTIVO_AVISO:
         print(f"AVISO del planificador: {MOTIVO_AVISO}")
-    print(f"Seguimiento de deploy | proyecto {PROJECT_NAME} ({GIR_PROJECT_ID}) | merge {MERGE_SHA[:8]} en '{MERGE_REF or 'cualquier rama'}' | sala {DEPLOY_SALA or '?'}")
+    print(f"Seguimiento de deploy | proyecto {PROJECT_NAME} ({GIR_PROJECT_ID}) | merge {MERGE_SHA[:8]} "
+          f"en '{MERGE_REF or 'cualquier rama'}' | sala {DEPLOY_SALA or '?'} | play: {'SI' if PLAY else 'NO'}")
     names = [DEPLOY_JOB_NAME] if DEPLOY_JOB_NAME else discover_names()
     track(names)
 

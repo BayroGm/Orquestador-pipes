@@ -17,8 +17,12 @@ Que hace:
        stage sala-b -> deploy-prdsb...      (marca configurable: GIR_SALA_B_MARCA)
        stage sin-deploy -> proyectos sin deploy-prd* o sin merge_commit_sha
                            (falla con el motivo; un retry vuelve a buscarlos)
-     Los jobs llevan needs: [] para arrancar todos a la vez (el stage solo los
-     agrupa en pantalla). Ninguno hace play: solo vigilan.
+     Los jobs de sala son MANUALES (GIR_SEGUIMIENTO_MANUAL=true, por defecto):
+     GitLab muestra el boton de play en cada job y en el stage (play de todos).
+     Al darle play, el job hace play al deploy-prd* del proyecto y lo vigila
+     (gir_seguir_deploy.py). Con GIR_SEGUIMIENTO_MANUAL=false arrancan solos
+     y solo vigilan.
+     Llevan needs: [] para poder ejecutarse sin esperar a los demas.
   4. Deja el YAML como artifact para "trigger-seguimiento-deploy".
 
 Solo libreria estandar.
@@ -45,6 +49,9 @@ IMAGE = os.getenv("CI_JOB_IMAGE", "quay.ocp.banorte.com/base/helm:git").strip()
 RUNNER_TAGS = [t.strip() for t in os.getenv("GIR_RUNNER_TAGS", "qro").split(",") if t.strip()]
 GIR_JOB_TIMEOUT = os.getenv("GIR_DEPLOY_JOB_TIMEOUT", "3h").strip()
 
+# true: los jobs de sala son manuales (boton de play por job y por stage)
+SEGUIMIENTO_MANUAL = os.getenv("GIR_SEGUIMIENTO_MANUAL", "true").strip().lower() in ("true", "1", "yes")
+
 DEPLOY_PREFIX = os.getenv("GIR_DEPLOY_PREFIX", "deploy-prd").strip().lower()
 SALA_B_MARCA = os.getenv("GIR_SALA_B_MARCA", "prdsb").strip().lower()
 MAX_DEPTH = int(os.getenv("GIR_DEPLOY_DEPTH", "1"))
@@ -68,6 +75,7 @@ PROPAGATED_VARS = (
     "GIR_SALA_B_MARCA",
     "GIR_DEPLOY_DEPTH",
     "GIR_DEPLOY_FILTRAR_REF",
+    "GIR_DEPLOY_PLAY",
     "GIR_DEPLOY_TIMEOUT",
     "GIR_DEPLOY_CHECK_INTERVAL",
     "GIR_DEPLOY_DESCUBRIR_TIMEOUT",
@@ -327,7 +335,13 @@ def build_child_yaml(gir_id, projects):
     lines = [
         f"# Child pipeline generado dinamicamente para {gir_id}",
         "# Un job de SEGUIMIENTO por cada deploy-prd* de cada proyecto mergeado,",
-        "# agrupado por sala. Solo vigilan: ninguno hace play.",
+        "# agrupado por sala.",
+        (
+            "# Los jobs de sala son MANUALES: play por job o por stage. Al darle play hacen"
+            if SEGUIMIENTO_MANUAL else
+            "# Los jobs de sala arrancan solos."
+        ),
+        "# play al deploy-prd* (si esta en manual) y lo vigilan hasta que termine.",
         "",
         "workflow:",
         "  rules:",
@@ -351,6 +365,7 @@ def build_child_yaml(gir_id, projects):
     lines.append("")
 
     for stage in stage_order:
+        manual = SEGUIMIENTO_MANUAL and stage in ("sala-a", "sala-b")
         for _stage, job_name, variables in [j for j in jobs if j[0] == stage]:
             lines += [
                 f"{job_name}:",
@@ -360,9 +375,11 @@ def build_child_yaml(gir_id, projects):
                 f"  timeout: {GIR_JOB_TIMEOUT}",
                 "  needs: []",
                 "  rules:",
-                "    - when: on_success",
-                "  variables:",
+                "    - when: manual" if manual else "    - when: on_success",
             ]
+            if manual:
+                lines.append("  allow_failure: false")
+            lines.append("  variables:")
             lines += [f"    {k}: {q(v)}" for k, v in variables.items() if v != ""]
             lines += [
                 "  script:",
@@ -407,6 +424,7 @@ def main():
     content, jobs = build_child_yaml(GIR_ID, projects)
 
     print("\n=== Seguimiento planificado ===")
+    print(f"Jobs de sala: {'MANUALES (play por job / por stage)' if SEGUIMIENTO_MANUAL else 'automaticos'}")
     for stage, job_name, variables in jobs:
         print(f"  {stage:10} {job_name}")
     for p in projects:
