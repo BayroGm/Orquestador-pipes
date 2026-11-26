@@ -2,26 +2,34 @@
 """
 Genera run-child.yml (child pipeline de launch-environment).
 
-En rama dev/qa (stages: build, deploy):
+En rama dev/qa:
   - Sin MR abierto:
-      build : run-{rama}-environment (automatico), rerun-pendings (manual),
-              plan-deploy-tracking, create-promotion-mr
-      deploy: run-deploy-tracking
+      STAGE build:
+        - run-{rama}-environment (automatico)
+        - rerun-pendings (manual)
+        - plan-deploy-tracking
+        - create-promotion-mr
+
+      STAGE deploy:
+        - run-deploy-tracking
+
   - Con MR abierto:
-      build : rerun-pendings (manual), create-promotion-mr
+      STAGE build:
+        - rerun-pendings (manual)
+        - create-promotion-mr
 
 En rama main:
-  - Genera production-child.yml con UN JOB MANUAL POR PROYECTO:
-      stage proyectos-sala-a : deploy-<proyecto>-sala-a   (manual)
-      stage proyectos-sala-b : deploy-<proyecto>-sala-b   (manual)
-      stage reports          : reports-status-prod        (manual)
-    Cada job crea el pipeline de main del proyecto, dispara el deploy-prd*
-    de su sala y lo monitorea hasta que termina.
+  - Genera ademas production-child.yml. Por defecto (PROD_JOBS_POR_DEPLOY=true):
+      STAGE plan       : plan-produccion  -> arma un job por cada deploy-prd*
+      STAGE produccion : trigger-produccion -> hijo con los jobs MANUALES
+                         agrupados en sala-a / sala-b (play por job y por stage)
+      STAGE reports    : reports-status-prod (manual)
+    Con PROD_JOBS_POR_DEPLOY=false queda la estructura anterior:
+    trigger-sala-a, trigger-sala-b y reports-status-prod.
 """
 
 import json
 import os
-import re
 import ssl
 import sys
 import urllib.error
@@ -40,23 +48,69 @@ DATA_PROJECT_ID = os.getenv("DATA_PROJECT_ID", "7126").strip()
 DATA_PROJECT_BRANCH = os.getenv("DATA_PROJECT_BRANCH", "main").strip()
 GROUP_ID_SEARCH = os.getenv("GROUP_ID_SEARCH", "480").strip()
 
-DATOS_EJECUCION_DIR = os.getenv("DATOS_EJECUCION_DIR", "datos_ejecucion").strip()
-DATOS_EJECUCION_FILE = os.getenv("DATOS_EJECUCION_FILE", "datos_ejecucion.json").strip()
-PENDIENTES_DIR = os.getenv("PENDIENTES_DIR", "pendientes").strip()
-REPORTES_DIR = os.getenv("REPORTES_DIR", "reportes").strip()
+DATOS_EJECUCION_DIR = os.getenv(
+    "DATOS_EJECUCION_DIR",
+    "datos_ejecucion",
+).strip()
 
-IMAGE = os.getenv("CI_JOB_IMAGE", "quay.ocp.banorte.com/base/helm:git").strip()
+DATOS_EJECUCION_FILE = os.getenv(
+    "DATOS_EJECUCION_FILE",
+    "datos_ejecucion.json",
+).strip()
+
+PENDIENTES_DIR = os.getenv(
+    "PENDIENTES_DIR",
+    "pendientes",
+).strip()
+
+REPORTES_DIR = os.getenv(
+    "REPORTES_DIR",
+    "reportes",
+).strip()
+
+IMAGE = os.getenv(
+    "CI_JOB_IMAGE",
+    "quay.ocp.banorte.com/base/helm:git",
+).strip()
 
 OUTPUT_FILE = "run-child.yml"
 PRODUCTION_CHILD_FILE = "production-child.yml"
 
-# Seguimiento de despliegues
-DEPLOY_PREFIX = os.getenv("DEPLOY_PREFIX", "deploy-").strip()
-DISCOVERY_TIMEOUT = os.getenv("DISCOVERY_TIMEOUT", "1800").strip()
-RUNNER_TAG = os.getenv("RUNNER_TAG", "qro").strip()
 
-# Timeout de cada job de produccion (deploy + monitoreo)
-PROD_JOB_TIMEOUT = os.getenv("PROD_JOB_TIMEOUT", "3h").strip()
+# Seguimiento de despliegues
+DEPLOY_PREFIX = os.getenv(
+    "DEPLOY_PREFIX",
+    "deploy-",
+).strip()
+
+DISCOVERY_TIMEOUT = os.getenv(
+    "DISCOVERY_TIMEOUT",
+    "1800",
+).strip()
+
+RUNNER_TAG = os.getenv(
+    "RUNNER_TAG",
+    "qro",
+).strip()
+
+# Produccion: un job manual por cada deploy-prd* (true) o la estructura anterior (false)
+PROD_JOBS_POR_DEPLOY = os.getenv(
+    "PROD_JOBS_POR_DEPLOY",
+    "true",
+).strip().lower() in ("true", "1", "yes")
+
+# Rama de produccion de los proyectos de aplicacion
+PROD_BRANCH = os.getenv(
+    "PROD_BRANCH",
+    "main",
+).strip()
+
+# Timeout del job que planifica (espera a que aparezcan los deploy-prd* en cada proyecto)
+PROD_PLAN_JOB_TIMEOUT = os.getenv(
+    "PROD_PLAN_JOB_TIMEOUT",
+    "1h",
+).strip()
+
 
 ORCH_ID_PROYECTOS = ""
 
@@ -66,94 +120,78 @@ def fail(message):
     sys.exit(1)
 
 
-# ─────────────────────────────────────────
-# GitLab helpers
-# ─────────────────────────────────────────
-
 def has_open_mr(project_id, branch):
-    """True si existe al menos un MR abierto con la rama dada como source_branch."""
-    if not project_id or not branch or not CI_API_V4_URL or not ACCESS_TOKEN:
-        print("WARN: No se puede consultar MRs (faltan CI_PROJECT_ID, CI_API_V4_URL o ACCESS_TOKEN)")
-        return False
-    encoded_id = urllib.parse.quote(str(project_id), safe="")
-    params = urllib.parse.urlencode({"state": "opened", "source_branch": branch, "per_page": 1})
-    url = f"{CI_API_V4_URL}/projects/{encoded_id}/merge_requests?{params}"
-    request = urllib.request.Request(url, headers={"PRIVATE-TOKEN": ACCESS_TOKEN}, method="GET")
-    try:
-        with urllib.request.urlopen(request, context=ssl._create_unverified_context()) as response:
-            data = json.loads(response.read().decode("utf-8"))
-            return isinstance(data, list) and len(data) > 0
-    except Exception as e:
-        print(f"WARN: Error consultando MRs: {e}")
-        return False
-
-
-def fetch_datos_ejecucion():
     """
-    Lee datos_ejecucion.json del repo de datos (rama DATA_PROJECT_BRANCH)
-    para saber que proyectos hay en main.sala_a / main.sala_b.
+    Retorna True si existe al menos un MR abierto
+    cuya source_branch sea la rama indicada.
     """
-    if not CI_API_V4_URL or not ACCESS_TOKEN:
-        fail("Faltan CI_API_V4_URL o ACCESS_TOKEN para leer datos_ejecucion.json")
 
-    file_path = f"{DATOS_EJECUCION_DIR}/{DATOS_EJECUCION_FILE}"
-    url = (
-        f"{CI_API_V4_URL}/projects/{urllib.parse.quote(str(DATA_PROJECT_ID), safe='')}"
-        f"/repository/files/{urllib.parse.quote(file_path, safe='')}/raw"
-        f"?ref={urllib.parse.quote(DATA_PROJECT_BRANCH, safe='')}"
+    if (
+        not project_id
+        or not branch
+        or not CI_API_V4_URL
+        or not ACCESS_TOKEN
+    ):
+        print(
+            "WARN: No se puede consultar MRs "
+            "(faltan CI_PROJECT_ID, CI_API_V4_URL o ACCESS_TOKEN)"
+        )
+        return False
+
+    encoded_id = urllib.parse.quote(
+        str(project_id),
+        safe="",
     )
-    request = urllib.request.Request(url, headers={"PRIVATE-TOKEN": ACCESS_TOKEN}, method="GET")
+
+    params = urllib.parse.urlencode(
+        {
+            "state": "opened",
+            "source_branch": branch,
+            "per_page": 1,
+        }
+    )
+
+    url = (
+        f"{CI_API_V4_URL}/projects/"
+        f"{encoded_id}/merge_requests?{params}"
+    )
+
+    request = urllib.request.Request(
+        url,
+        headers={
+            "PRIVATE-TOKEN": ACCESS_TOKEN,
+        },
+        method="GET",
+    )
+
     try:
         with urllib.request.urlopen(
-            request, context=ssl._create_unverified_context(), timeout=60
+            request,
+            context=ssl._create_unverified_context(),
         ) as response:
-            return json.loads(response.read().decode("utf-8"))
-    except Exception as e:
-        fail(f"No se pudo leer {file_path} del proyecto {DATA_PROJECT_ID}: {e}")
+            data = json.loads(
+                response.read().decode("utf-8")
+            )
 
+            return (
+                isinstance(data, list)
+                and len(data) > 0
+            )
 
-def get_projects_by_sala(ids):
-    """
-    Retorna {'A': [ {id, name}, ... ], 'B': [ ... ]} filtrado por los ids
-    del input (ORCH_INPUT).
-    """
-    datos = fetch_datos_ejecucion()
-    main_section = datos.get("main", {}) if isinstance(datos, dict) else {}
-    if not isinstance(main_section, dict):
-        main_section = {}
+    except Exception as error:
+        print(f"WARN: Error consultando MRs: {error}")
+        return False
 
-    selected = {str(i).strip() for i in ids}
-    result = {"A": [], "B": []}
-
-    for sala, key in (("A", "sala_a"), ("B", "sala_b")):
-        items = main_section.get(key, [])
-        if not isinstance(items, list):
-            continue
-        seen = set()
-        for item in items:
-            pid = str(item.get("id", "")).strip()
-            if not pid or pid in seen:
-                continue
-            if selected and pid not in selected:
-                continue
-            seen.add(pid)
-            name = str(item.get("name") or item.get("path") or pid).strip()
-            result[sala].append({"id": pid, "name": name})
-
-    return result
-
-
-def slugify(value):
-    slug = re.sub(r"[^a-z0-9._-]+", "-", str(value).lower()).strip("-._")
-    return slug or "proyecto"
-
-
-# ─────────────────────────────────────────
-# dev / qa
-# ─────────────────────────────────────────
 
 def _promote_block(needs_lines):
-    """Job que crea el MR a la siguiente rama (dev -> qa, qa -> main)."""
+    """
+    Job que crea el MR hacia la siguiente rama:
+      dev -> qa
+      qa  -> main
+
+    Se encuentra en el stage build.
+    """
+
     return f"""
 # ─────────────────────────────────────────
 # STAGE: build
@@ -172,7 +210,13 @@ create-promotion-mr:
 
 
 def _tracking_block(job_name):
-    """plan-deploy-tracking genera el pipeline de seguimiento; run-deploy-tracking lo lanza."""
+    """
+    plan-deploy-tracking genera deploy-monitors.yml.
+
+    run-deploy-tracking lanza el child pipeline
+    dinámico generado.
+    """
+
     return f"""
 # ─────────────────────────────────────────
 # STAGE: build
@@ -221,9 +265,33 @@ run-deploy-tracking:
 """
 
 
-def _build_full_content(job_name, pendientes_file, reportes_dir_branch):
-    stages = ["build", "deploy"]
-    stages_txt = "\n".join(f"  - {s}" for s in stages)
+def _build_full_content(
+    job_name,
+    pendientes_file,
+    reportes_dir_branch,
+):
+    """
+    Genera el run-child.yml completo.
+
+    Para dev/qa:
+      - build
+      - deploy
+
+    Todos los jobs están en build excepto
+    run-deploy-tracking.
+    """
+
+    with_tracking = CI_COMMIT_BRANCH in ("dev", "qa")
+
+    stages = ["build"]
+
+    if with_tracking:
+        stages.append("deploy")
+
+    stages_txt = "\n".join(
+        f"  - {stage}"
+        for stage in stages
+    )
 
     content = f"""# Child pipeline generado dinamicamente
 # Rama    : {CI_COMMIT_BRANCH}
@@ -290,16 +358,30 @@ rerun-pendings:
     - git --version
     - python3 scripts/reejecutar_pipelines_pendientes.py
 """
-    content += _tracking_block(job_name)
-    content += _promote_block("  needs:\n    - job: plan-deploy-tracking\n")
+
+    if with_tracking:
+        content += _tracking_block(job_name)
+
+        content += _promote_block(
+            "  needs:\n"
+            "    - job: plan-deploy-tracking\n"
+        )
+
     return content
 
 
 def _build_reduced_content(pendientes_file):
-    # Con MR activo: no se lanzan despliegues, por eso no hay tracking.
+    """
+    Genera el pipeline reducido cuando ya existe
+    un MR abierto para dev o qa.
+
+    No se lanzan despliegues ni tracking.
+    """
+
     content = f"""# Child pipeline generado dinamicamente
 # Rama    : {CI_COMMIT_BRANCH}
-# Modo    : reducido (MR activo - solo rerun-pendings)
+# Modo    : reducido
+# Motivo  : existe un MR activo
 
 stages:
   - build
@@ -329,92 +411,83 @@ rerun-pendings:
     - git --version
     - python3 scripts/reejecutar_pipelines_pendientes.py
 """
+
     if CI_COMMIT_BRANCH in ("dev", "qa"):
-        content += _promote_block("  needs: []\n")
+        content += _promote_block(
+            "  needs: []\n"
+        )
+
     return content
 
 
-# ─────────────────────────────────────────
-# Produccion
-# ─────────────────────────────────────────
-
-def _prod_project_job(job_name, stage, sala, project, pendientes_file):
-    """Job manual de UN proyecto: crea pipeline, dispara deploy-prd* y monitorea."""
-    return f"""
-{job_name}:
-  stage: {stage}
-  image:
-    name: {IMAGE}
-  tags:
-    - "{RUNNER_TAG}"
-  when: manual
-  allow_failure: false
-  timeout: {PROD_JOB_TIMEOUT}
-  variables:
-    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
-    ORCH_ID_PROYECTOS: "{project['id']}"
-    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
-    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
-    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
-    PENDIENTES_FILE: "{pendientes_file}"
-    GIT_SSL_NO_VERIFY: "true"
-    SALA: "{sala}"
-    ENVIRONMENT: "produccion"
-  script:
-    - python3 --version
-    - git --version
-    - python3 scripts/ejecucion_produccion.py
-"""
-
-
-def _build_production_child(pendientes_file, reportes_dir_branch, projects_by_sala):
+def _build_production_child_por_deploy(
+    pendientes_file,
+    reportes_dir_branch,
+):
     """
-    production-child.yml: un job manual por proyecto en cada sala
-    + reports-status-prod.
+    Genera production-child.yml con un job de seguimiento por cada
+    deploy-prd* (manual, play por job y por stage, sala-a / sala-b).
+
+    plan-produccion busca los deploy-prd* del ultimo pipeline de main de
+    cada proyecto y arma produccion-seguimiento-child.yml;
+    trigger-produccion lo dispara.
     """
-    stage_a = "proyectos-sala-a"
-    stage_b = "proyectos-sala-b"
-
-    jobs_txt = ""
-    job_names = []
-    used = set()
-
-    for sala, stage in (("A", stage_a), ("B", stage_b)):
-        jobs_txt += f"""
-# ─────────────────────────────────────────
-# STAGE: {stage}
-# Un job manual por proyecto.
-# ─────────────────────────────────────────
-"""
-        for project in projects_by_sala[sala]:
-            job_name = f"deploy-{slugify(project['name'])}-sala-{sala.lower()}"
-            if job_name in used:
-                job_name = f"deploy-{slugify(project['name'])}-{project['id']}-sala-{sala.lower()}"
-            used.add(job_name)
-            job_names.append(job_name)
-            jobs_txt += _prod_project_job(job_name, stage, sala, project, pendientes_file)
-
-    needs_txt = "\n".join(
-        f"    - job: {name}\n      optional: true" for name in job_names
-    )
-
-    stages = []
-    if projects_by_sala["A"]:
-        stages.append(stage_a)
-    if projects_by_sala["B"]:
-        stages.append(stage_b)
-    stages.append("reports")
-    stages_txt = "\n".join(f"  - {s}" for s in stages)
 
     return f"""# Child pipeline de PRODUCCION generado dinamicamente
 # Rama    : {CI_COMMIT_BRANCH}
 # Solo disponible cuando CI_COMMIT_BRANCH == main
+# Modo    : un job manual por cada deploy-prd* (sala-a / sala-b)
 
 stages:
-{stages_txt}
-{jobs_txt}
+  - plan
+  - produccion
+  - reports
+
+# ─────────────────────────────────────────
+# STAGE: plan
+# Busca los deploy-prd* de cada proyecto y arma el pipeline de seguimiento.
+# ─────────────────────────────────────────
+plan-produccion:
+  stage: plan
+  image:
+    name: {IMAGE}
+  tags:
+    - "{RUNNER_TAG}"
+  timeout: {PROD_PLAN_JOB_TIMEOUT}
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    PROD_BRANCH: "{PROD_BRANCH}"
+    GIT_SSL_NO_VERIFY: "true"
+  script:
+    - python3 --version
+    - python3 scripts/planificar_produccion.py
+  artifacts:
+    paths:
+      - produccion-seguimiento-child.yml
+    expire_in: 1 day
+
+# ─────────────────────────────────────────
+# STAGE: produccion
+# Jobs manuales por deploy-prd*, agrupados en sala-a / sala-b.
+# ─────────────────────────────────────────
+trigger-produccion:
+  stage: produccion
+  needs:
+    - job: plan-produccion
+      artifacts: true
+  trigger:
+    include:
+      - artifact: produccion-seguimiento-child.yml
+        job: plan-produccion
+    strategy: depend
+
 # ─────────────────────────────────────────
 # STAGE: reports
+# Generacion manual del reporte de produccion.
 # ─────────────────────────────────────────
 reports-status-prod:
   stage: reports
@@ -423,7 +496,8 @@ reports-status-prod:
   tags:
     - "{RUNNER_TAG}"
   needs:
-{needs_txt}
+    - job: trigger-produccion
+      optional: true
   when: manual
   variables:
     DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
@@ -440,9 +514,108 @@ reports-status-prod:
 """
 
 
+def _build_production_child(
+    pendientes_file,
+    reportes_dir_branch,
+):
+    """
+    Genera production-child.yml (estructura anterior).
+
+    Se activa con PROD_JOBS_POR_DEPLOY=false.
+    """
+
+    return f"""# Child pipeline de PRODUCCION generado dinamicamente
+# Rama    : {CI_COMMIT_BRANCH}
+# Disponible solamente cuando CI_COMMIT_BRANCH == main
+
+stages:
+  - salas
+  - reports
+
 # ─────────────────────────────────────────
-# Main
+# STAGE: salas
+# Despliegue manual en sala A.
 # ─────────────────────────────────────────
+trigger-sala-a:
+  stage: salas
+  image:
+    name: {IMAGE}
+  tags:
+    - "{RUNNER_TAG}"
+  when: manual
+  allow_failure: false
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    PENDIENTES_FILE: "{pendientes_file}"
+    GIT_SSL_NO_VERIFY: "true"
+    SALA: "A"
+    ENVIRONMENT: "produccion"
+  script:
+    - python3 --version
+    - git --version
+    - python3 scripts/ejecucion_produccion.py
+
+# ─────────────────────────────────────────
+# STAGE: salas
+# Despliegue manual en sala B.
+# ─────────────────────────────────────────
+trigger-sala-b:
+  stage: salas
+  image:
+    name: {IMAGE}
+  tags:
+    - "{RUNNER_TAG}"
+  when: manual
+  allow_failure: false
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    PENDIENTES_FILE: "{pendientes_file}"
+    GIT_SSL_NO_VERIFY: "true"
+    SALA: "B"
+    ENVIRONMENT: "produccion"
+  script:
+    - python3 --version
+    - git --version
+    - python3 scripts/ejecucion_produccion.py
+
+# ─────────────────────────────────────────
+# STAGE: reports
+# Generacion manual del reporte de produccion.
+# ─────────────────────────────────────────
+reports-status-prod:
+  stage: reports
+  image:
+    name: {IMAGE}
+  tags:
+    - "{RUNNER_TAG}"
+  needs:
+    - job: trigger-sala-a
+      optional: true
+    - job: trigger-sala-b
+      optional: true
+  when: manual
+  variables:
+    DATA_PROJECT_ID: "{DATA_PROJECT_ID}"
+    ORCH_ID_PROYECTOS: "{ORCH_ID_PROYECTOS}"
+    DATA_PROJECT_BRANCH: "{DATA_PROJECT_BRANCH}"
+    DATOS_EJECUCION_DIR: "{DATOS_EJECUCION_DIR}"
+    DATOS_EJECUCION_FILE: "{DATOS_EJECUCION_FILE}"
+    PENDIENTES_FILE: "{pendientes_file}"
+    REPORTES_DIR: "{reportes_dir_branch}"
+    TARGET_BRANCH: "main"
+    GIT_SSL_NO_VERIFY: "true"
+  script:
+    - python3 scripts/generar_reporte_status.py
+"""
+
 
 def main():
     if not CI_COMMIT_BRANCH:
@@ -451,8 +624,15 @@ def main():
     global ORCH_ID_PROYECTOS
 
     ids = parse_input()
-    ORCH_ID_PROYECTOS = ",".join(str(i) for i in ids)
-    job_name = f"run-{CI_COMMIT_BRANCH}-environment"
+
+    ORCH_ID_PROYECTOS = ",".join(
+        str(project_id)
+        for project_id in ids
+    )
+
+    job_name = (
+        f"run-{CI_COMMIT_BRANCH}-environment"
+    )
 
     print("====================================")
     print("Generando child pipeline")
@@ -460,50 +640,108 @@ def main():
     print(f"Rama        : {CI_COMMIT_BRANCH}")
     print(f"Nombre job  : {job_name}")
     print(f"Archivo     : {OUTPUT_FILE}")
-    print(f"Proyectos   : {len(ids)} -> {ORCH_ID_PROYECTOS}")
+    print(
+        f"Proyectos   : {len(ids)} "
+        f"-> {ORCH_ID_PROYECTOS}"
+    )
 
-    pendientes_file = f"{PENDIENTES_DIR}/{CI_COMMIT_BRANCH}/ejecuciones_pendientes.json"
-    reportes_dir_branch = f"{REPORTES_DIR}/{CI_COMMIT_BRANCH}"
+    pendientes_file = (
+        f"{PENDIENTES_DIR}/"
+        f"{CI_COMMIT_BRANCH}/"
+        "ejecuciones_pendientes.json"
+    )
+
+    reportes_dir_branch = (
+        f"{REPORTES_DIR}/"
+        f"{CI_COMMIT_BRANCH}"
+    )
 
     if CI_COMMIT_BRANCH == "main":
-        print("\nRama main detectada: generando production-child.yml")
+        print(
+            "\nRama main detectada: "
+            "generando production-child.yml"
+        )
+        print(
+            f"Modo produccion: "
+            f"{'un job por deploy-prd*' if PROD_JOBS_POR_DEPLOY else 'estructura anterior (trigger-sala-a/b)'}"
+        )
 
-        projects_by_sala = get_projects_by_sala(ids)
-        print(f"Sala A: {[p['name'] for p in projects_by_sala['A']]}")
-        print(f"Sala B: {[p['name'] for p in projects_by_sala['B']]}")
-
-        if not projects_by_sala["A"] and not projects_by_sala["B"]:
-            fail(
-                "Ninguno de los id_proyectos existe en main.sala_a / main.sala_b "
-                "de datos_ejecucion.json. No se genera production-child.yml"
+        if PROD_JOBS_POR_DEPLOY:
+            prod_content = _build_production_child_por_deploy(
+                pendientes_file,
+                reportes_dir_branch,
+            )
+        else:
+            prod_content = _build_production_child(
+                pendientes_file,
+                reportes_dir_branch,
             )
 
-        prod_content = _build_production_child(
-            pendientes_file, reportes_dir_branch, projects_by_sala
+        with open(
+            PRODUCTION_CHILD_FILE,
+            "w",
+            encoding="utf-8",
+        ) as production_file:
+            production_file.write(prod_content)
+
+        print(
+            f"Archivo generado: "
+            f"{PRODUCTION_CHILD_FILE}\n"
         )
-        with open(PRODUCTION_CHILD_FILE, "w", encoding="utf-8") as f:
-            f.write(prod_content)
-        print(f"Archivo generado: {PRODUCTION_CHILD_FILE}\n")
+
         print(prod_content)
 
     if CI_COMMIT_BRANCH in ("dev", "qa"):
-        mr_activo = has_open_mr(CI_PROJECT_ID, CI_COMMIT_BRANCH)
-        print(f"MR activo   : {'SI' if mr_activo else 'NO'}")
+        mr_activo = has_open_mr(
+            CI_PROJECT_ID,
+            CI_COMMIT_BRANCH,
+        )
+
+        print(
+            f"MR activo   : "
+            f"{'SI' if mr_activo else 'NO'}"
+        )
+
         if mr_activo:
-            print("Modo        : reducido (hay MR activo)")
-            content = _build_reduced_content(pendientes_file)
+            print(
+                "Modo        : reducido "
+                "(hay MR activo)"
+            )
+
+            content = _build_reduced_content(
+                pendientes_file
+            )
+
         else:
-            print("Modo        : completo (sin MR activo)")
-            content = _build_full_content(job_name, pendientes_file, reportes_dir_branch)
+            print(
+                "Modo        : completo "
+                "(sin MR activo)"
+            )
+
+            content = _build_full_content(
+                job_name,
+                pendientes_file,
+                reportes_dir_branch,
+            )
+
     else:
-        # En main el run-child.yml no se usa (launch-environment no corre en main),
-        # pero el artifact debe existir porque el job launch lo declara.
-        content = _build_full_content(job_name, pendientes_file, reportes_dir_branch)
+        content = _build_full_content(
+            job_name,
+            pendientes_file,
+            reportes_dir_branch,
+        )
 
-    with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
-        f.write(content)
+    with open(
+        OUTPUT_FILE,
+        "w",
+        encoding="utf-8",
+    ) as output_file:
+        output_file.write(content)
 
-    print(f"Archivo generado: {OUTPUT_FILE}\n")
+    print(
+        f"Archivo generado: {OUTPUT_FILE}\n"
+    )
+
     print(content)
 
 
