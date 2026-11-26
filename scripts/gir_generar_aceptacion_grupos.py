@@ -3,8 +3,8 @@
 Pipeline GIR AUXILIAR - job "comenzar-aceptacion-merges" (MANUAL).
 
 A diferencia de preparar-grupos-gir / comenzar-ejecucion (que corren
-DENTRO del pipeline de Merge Request, mientras el MR gir->gir-aux sigue
-abierto), este job pertenece a un pipeline DISTINTO: el "PIPELINE GIR
+DENTRO del pipeline de la rama golden-image-refresh, mientras el MR gir->gir-aux
+sigue abierto), este job pertenece a un pipeline DISTINTO: el "PIPELINE GIR
 AUXILIAR", que solo se crea cuando ocurre un push real a la rama
 golden-image-refresh-aux -- es decir, EXACTAMENTE cuando se hace el
 MERGE del MR de campaña (golden-image-refresh -> golden-image-refresh-aux).
@@ -17,35 +17,37 @@ ubicar con seguridad cual campaña procesar, este script:
      (golden-image-refresh -> golden-image-refresh-aux).
   2. Verifica que el commit actual (CI_COMMIT_SHA) coincida EXACTAMENTE
      con el merge_commit_sha de ese MR. Esto evita que un push
-     accidental cualquiera a golden-image-refresh-aux (que en teoria
-     nadie deberia hacer a mano, pero por seguridad se valida) dispare
+     accidental cualquiera a golden-image-refresh-aux dispare
      el proceso de aceptacion de merges sin que haya ocurrido un merge
      de campaña real.
   3. Si no coincide -> termina limpio (exit 0), no es el evento
      esperado.
   4. Si coincide -> continua: lee Golden-Image-Refresh/<GIR_ID>/
      ejecuciones-pendientes.json desde datos_orquestador (fresco, sin
-     cache) y genera un job por cada "group_id" encontrado, en un
-     archivo YAML (aceptar-grupos-child.yml):
-       - variable ID_GROUP = ese group_id
-       - variable GIR_ID   = el GIR_ID actual
-       - resource_group "gir-datos-<GIR_ID>" -- EL MISMO nombre que
-         usan los jobs de ejecucion (gir_generar_ejecucion_grupos.py),
-         para que GitLab encole TODOS los escritores del mismo archivo
-         ejecuciones-pendientes.json, evitando condiciones de carrera.
-       - script: python3 scripts/gir_aceptar_grupo.py
+     cache) y genera el archivo YAML aceptar-grupos-child.yml con:
+
+       STAGE aceptar-grupos (igual que siempre)
+         - grupo-aceptar-gXX: un job por "group_id" (GIR_ID, ID_GROUP,
+           resource_group "gir-datos-<GIR_ID>", script gir_aceptar_grupo.py)
+
+       STAGE planear-seguimiento           (NUEVO, GIR_SEGUIMIENTO_DEPLOY=true)
+         - plan-seguimiento-deploy: espera el pipeline que dispara el merge en
+           cada proyecto y arma el child con UN JOB POR deploy-prd*
+           (gir_planificar_seguimiento.py)
+
+       STAGE seguimiento-deploy            (NUEVO)
+         - trigger-seguimiento-deploy: dispara ese child (stages sala-a / sala-b),
+           cuyos jobs solo vigilan el deploy y terminan en verde o rojo.
+
   5. Deja ese archivo como artifact para que el siguiente job
      ("trigger-aceptacion-grupos") lo dispare como child pipeline.
 
 Es un job MANUAL (aunque el pipeline se haya disparado automaticamente
 por el push del merge) para poder re-ejecutarlo las veces que haga
-falta sin necesitar un nuevo merge cada vez -- por ejemplo, tras
-corregir un proyecto que fallo la validacion en una corrida anterior.
+falta sin necesitar un nuevo merge cada vez.
 
-Cada job generado (grupo-aceptar-g01, grupo-aceptar-g02, ...) valida
-PRIMERO que todos los proyectos de su grupo esten listos para mergear
-(pipeline root exitoso + MR mergeable) ANTES de aprobar/mergear
-cualquiera de ellos. Ver gir_aceptar_grupo.py para el detalle.
+El seguimiento corre solo si TODOS los grupo-aceptar-gXX terminaron bien. Si uno
+falla, se corrige y se le da Retry: al pasar, el plan y el seguimiento arrancan solos.
 
 Solo libreria estandar.
 """
@@ -73,6 +75,11 @@ GIR_DATA_DIR = os.getenv("GIR_DATA_DIR", "Golden-Image-Refresh").strip()
 
 IMAGE = os.getenv("CI_JOB_IMAGE", "quay.ocp.banorte.com/base/helm:git").strip()
 RUNNER_TAGS = [t.strip() for t in os.getenv("GIR_RUNNER_TAGS", "qro").split(",") if t.strip()]
+
+# Seguimiento de los deploy-prd* despues del merge (false = comportamiento anterior)
+GIR_SEGUIMIENTO_DEPLOY = os.getenv("GIR_SEGUIMIENTO_DEPLOY", "true").strip().lower() in ("true", "1", "yes")
+# Timeout del job que planifica (espera a que aparezcan los deploy-prd* en cada proyecto)
+GIR_PLAN_JOB_TIMEOUT = os.getenv("GIR_PLAN_JOB_TIMEOUT", "1h").strip()
 
 GIT_SSL_NO_VERIFY = os.getenv("GIT_SSL_NO_VERIFY", "false").strip().lower() in ("true", "1", "yes")
 SSL_CONTEXT = ssl._create_unverified_context() if GIT_SSL_NO_VERIFY else None
@@ -196,10 +203,14 @@ def resolve_gir_id():
 def build_child_yaml(gir_id, group_ids):
     tags_yaml = "[" + ", ".join(f'"{t}"' for t in RUNNER_TAGS) + "]"
 
+    stages = ["aceptar-grupos"]
+    if GIR_SEGUIMIENTO_DEPLOY:
+        stages += ["planear-seguimiento", "seguimiento-deploy"]
+
     lines = [
         f"# Child pipeline generado dinamicamente para {gir_id}",
-        f"# Un job por cada grupo: acepta (aprueba + mergea) los MRs",
-        f"# individuales de los proyectos de ese grupo.",
+        "# Un job por cada grupo: acepta (aprueba + mergea) los MRs",
+        "# individuales de los proyectos de ese grupo.",
         "",
         "workflow:",
         "  rules:",
@@ -209,9 +220,9 @@ def build_child_yaml(gir_id, group_ids):
         f"  tags: {tags_yaml}",
         "",
         "stages:",
-        "  - aceptar-grupos",
-        "",
     ]
+    lines += [f"  - {s}" for s in stages]
+    lines.append("")
 
     for group_id in group_ids:
         job_name = f"grupo-aceptar-{group_id.lower()}"
@@ -229,6 +240,42 @@ def build_child_yaml(gir_id, group_ids):
             "  script:",
             "    - python3 --version",
             "    - python3 scripts/gir_aceptar_grupo.py",
+            "",
+        ]
+
+    if GIR_SEGUIMIENTO_DEPLOY:
+        lines += [
+            "# Espera el pipeline que dispara el merge en cada proyecto y arma un job",
+            "# de seguimiento por cada deploy-prd* (stages sala-a / sala-b).",
+            "plan-seguimiento-deploy:",
+            "  stage: planear-seguimiento",
+            "  image:",
+            f"    name: {IMAGE}",
+            f"  timeout: {GIR_PLAN_JOB_TIMEOUT}",
+            "  rules:",
+            "    - when: on_success",
+            "  variables:",
+            f'    GIR_ID: "{gir_id}"',
+            "  script:",
+            "    - python3 --version",
+            "    - python3 scripts/gir_planificar_seguimiento.py",
+            "  artifacts:",
+            "    paths:",
+            "      - seguimiento-deploy-child.yml",
+            "    expire_in: 1 day",
+            "",
+            "trigger-seguimiento-deploy:",
+            "  stage: seguimiento-deploy",
+            "  needs:",
+            "    - job: plan-seguimiento-deploy",
+            "      artifacts: true",
+            "  rules:",
+            "    - when: on_success",
+            "  trigger:",
+            "    include:",
+            "      - artifact: seguimiento-deploy-child.yml",
+            "        job: plan-seguimiento-deploy",
+            "    strategy: depend",
             "",
         ]
 
@@ -265,6 +312,7 @@ def main():
         fail(f"'{campaign_path}' no tiene ningun grupo. Nada que generar.")
 
     print(f"Grupos encontrados: {group_ids}")
+    print(f"Seguimiento de deploy-prd*: {'SI' if GIR_SEGUIMIENTO_DEPLOY else 'NO (GIR_SEGUIMIENTO_DEPLOY=false)'}")
 
     content = build_child_yaml(gir_id, group_ids)
     with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
