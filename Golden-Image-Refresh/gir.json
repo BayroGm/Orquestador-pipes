@@ -1,8 +1,14 @@
 {
-  "folio": "123456",
-  "chg": "CHG0012345",
-  "comentarios": "13/10/2026",
+  "folio": "202036 - QSAI- Programa de gestión",
+  "chg": "CHG0966451",
+  "comentarios": "Prueba GIR Masivo 26/11/2026",
   "id_proyectos": [
-    7146
+    4863,
+    4624,
+    3709,
+    4733,
+    6945,
+    6992,
+    7062
   ]
 }
