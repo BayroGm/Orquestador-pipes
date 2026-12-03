@@ -92,7 +92,7 @@ PIPELINES_ESPERADOS = int(os.getenv("GIR_PIPELINES_ESPERADOS", "4"))
 NUEVO_PIPELINE_ESPERA = int(os.getenv("GIR_NUEVO_PIPELINE_ESPERA", "300"))
 DISCOVERY_INTERVAL = int(os.getenv("GIR_DISCOVERY_INTERVAL", "10"))
 
-FAILED_PIPELINE_STATES = ("failed", "canceled", "cancelled", "skipped"
+FAILED_PIPELINE_STATES = ("failed", "canceled", "cancelled", "skipped")
 RETRYABLE_PIPELINE_STATES = ("failed", "canceled", "cancelled")
 RETRY_CONFIRM_TIMEOUT = int(os.getenv("GIR_RETRY_CONFIRM_TIMEOUT", "60"))
 
