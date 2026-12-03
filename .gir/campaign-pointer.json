@@ -6,7 +6,7 @@
   "data_path": "Golden-Image-Refresh/GIR-20260924-010848-P530606",
   "datos_orquestador_commit_sha": "c2eac3ae70362877a6881d767e54720d9d950c85",
   "root_pipeline": {
-    "pipeline_id": "530606",
+    "pipeline_id": "615246",
     "pipeline_url": "https://lnxocpgit1.dev.ocp.banorte.com:5443/desarrollo/desarrollo-y-servicios/desarrollo-multicanalidad/ap0162-mca/orchestator/-/pipelines/530606"
   },
   "total_projects": 1,
