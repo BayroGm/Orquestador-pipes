@@ -86,6 +86,14 @@ SSL_CONTEXT = ssl._create_unverified_context() if GIT_SSL_NO_VERIFY else None
 
 OUTPUT_FILE = "aceptar-grupos-child.yml"
 
+GIR_REANUDAR = os.getenv(
+    "GIR_REANUDAR", "false"
+).strip().lower() in ("true", "1", "yes")
+
+GIR_REANUDAR_ID = os.getenv(
+    "GIR_REANUDAR_ID", ""
+).strip()
+
 
 def fail(message):
     print(f"ERROR: {message}")
@@ -188,16 +196,37 @@ def resolve_gir_id():
         )
 
     merge_sha = mr.get("merge_commit_sha")
+
     if not current_sha or not merge_sha or current_sha != merge_sha:
+
+        if GIR_REANUDAR:
+            if not GIR_REANUDAR_ID:
+                fail("GIR_REANUDAR=true pero GIR_REANUDAR_ID esta vacio")
+
+            print("====================================")
+            print("REANUDACION CONTROLADA ACTIVADA")
+            print(f"GIR_ID: {GIR_REANUDAR_ID}")
+            print(f"Commit actual: {current_sha}")
+            print(f"Merge commit original: {merge_sha or '?'}")
+            print("====================================")
+
+            return GIR_REANUDAR_ID
+
         print(
             f"Este push (sha={current_sha or '?'}) NO corresponde al merge_commit_sha "
-            f"del MR de campaña mas reciente !{mr['iid']} (merge_commit_sha={merge_sha or '?'}). "
+            f"del MR de campaña mas reciente !{mr['iid']} "
+            f"(merge_commit_sha={merge_sha or '?'}). "
             "No es el evento de merge de campaña esperado; no se genera nada."
         )
         sys.exit(0)
 
-    print(f"Verificado: este push SI corresponde al merge del MR de campaña !{mr['iid']}")
+    print(
+        f"Verificado: este push SI corresponde al merge "
+        f"del MR de campaña !{mr['iid']}"
+    )
+
     return f"GIR-MR{mr['iid']}"
+
 
 
 def build_child_yaml(gir_id, group_ids):
