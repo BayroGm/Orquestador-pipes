@@ -244,8 +244,127 @@ def find_triggered_pipeline_from_deploy_stage(project_id, jobs):
 
     return None
 
-def collect_jobs(project_id, pipeline_id, depth=0, seen=None):
+def find_triggered_pipeline_from_deploy_stage(project_id, jobs):
+    """
+    Obtiene el pipeline exacto disparado por deploy_stage.
 
+    deploy_stage ejecuta curl contra:
+        /api/v4/projects/1035/trigger/pipeline
+
+    Como es un curl y no un trigger: nativo, el downstream no aparece
+    en /bridges. La respuesta JSON del curl queda en el trace del job
+    y contiene el id real del pipeline creado.
+    """
+
+    deploy_project_id = "1035"
+
+    for job in jobs:
+        if job.get("name") != "deploy_stage":
+            continue
+
+        job_id = job.get("id")
+
+        if not job_id:
+            continue
+
+        print(
+            f"Encontrado deploy_stage: "
+            f"project={project_id}, "
+            f"job={job_id}, "
+            f"status={job.get('status')}"
+        )
+
+        code, trace = api(
+            f"projects/{project_id}/jobs/{job_id}/trace",
+            raw=True,
+        )
+
+        if code != 200 or not trace:
+            print(
+                f"WARN: no se pudo leer el trace de deploy_stage "
+                f"project={project_id}, job={job_id}, HTTP={code}"
+            )
+            continue
+
+        # La respuesta de POST /trigger/pipeline contiene al menos:
+        # {"id": 616216, ..., "project_id": 1035, ...}
+        #
+        # Se buscan todas las coincidencias y se utiliza la última,
+        # porque la respuesta del curl aparece al final del script.
+        matches = re.findall(
+            r'\{[^{}]*'
+            r'"id"\s*:\s*(\d+)'
+            r'[^{}]*'
+            r'"project_id"\s*:\s*(\d+)'
+            r'[^{}]*\}',
+            trace,
+            flags=re.DOTALL,
+        )
+
+        candidates = [
+            (pipeline_id, detected_project_id)
+            for pipeline_id, detected_project_id in matches
+            if str(detected_project_id) == deploy_project_id
+        ]
+
+        if not candidates:
+            # Fallback por si GitLab devuelve project_id antes de id.
+            reverse_matches = re.findall(
+                r'\{[^{}]*'
+                r'"project_id"\s*:\s*(\d+)'
+                r'[^{}]*'
+                r'"id"\s*:\s*(\d+)'
+                r'[^{}]*\}',
+                trace,
+                flags=re.DOTALL,
+            )
+
+            candidates = [
+                (pipeline_id, detected_project_id)
+                for detected_project_id, pipeline_id in reverse_matches
+                if str(detected_project_id) == deploy_project_id
+            ]
+
+        if not candidates:
+            print(
+                f"WARN: el trace de deploy_stage job={job_id} "
+                f"no contiene la respuesta del pipeline disparado "
+                f"en el proyecto {deploy_project_id}"
+            )
+            continue
+
+        pipeline_id, detected_project_id = candidates[-1]
+
+        # Validar que el pipeline realmente existe en 1035.
+        pipeline_code, pipeline = api(
+            f"projects/{detected_project_id}/pipelines/{pipeline_id}"
+        )
+
+        if pipeline_code != 200 or not isinstance(pipeline, dict):
+            print(
+                f"WARN: el pipeline detectado "
+                f"project={detected_project_id}, pipeline={pipeline_id} "
+                f"no pudo validarse, HTTP={pipeline_code}"
+            )
+            continue
+
+        print(
+            f"Pipeline exacto disparado por deploy_stage: "
+            f"source_project={project_id}, "
+            f"source_job={job_id}, "
+            f"deploy_project={detected_project_id}, "
+            f"deploy_pipeline={pipeline_id}, "
+            f"status={pipeline.get('status')}"
+        )
+
+        return {
+            "project_id": str(detected_project_id),
+            "pipeline_id": str(pipeline_id),
+        }
+
+    return None
+
+def collect_jobs(project_id, pipeline_id, depth=0, seen=None):
     seen = seen if seen is not None else set()
 
     project_id = str(project_id)
@@ -265,8 +384,7 @@ def collect_jobs(project_id, pipeline_id, depth=0, seen=None):
     if items is None:
         print(
             f"WARN: no se pudieron consultar jobs de "
-            f"project={project_id}, pipeline={pipeline_id}, "
-            f"HTTP={code}"
+            f"project={project_id}, pipeline={pipeline_id}, HTTP={code}"
         )
         return None
 
@@ -284,13 +402,16 @@ def collect_jobs(project_id, pipeline_id, depth=0, seen=None):
         jobs.append(job)
 
     if depth < MAX_DEPTH:
-
-        # Primero intenta bridges normales de GitLab.
+        # Downstreams creados mediante trigger: nativo.
         code, bridges = paged(
             f"projects/{project_id}/pipelines/{pipeline_id}/bridges"
         )
 
         if bridges is None:
+            print(
+                f"WARN: no se pudieron consultar bridges de "
+                f"project={project_id}, pipeline={pipeline_id}, HTTP={code}"
+            )
             bridges = []
 
         print(
@@ -299,7 +420,6 @@ def collect_jobs(project_id, pipeline_id, depth=0, seen=None):
         )
 
         for bridge in bridges:
-
             downstream = bridge.get("downstream_pipeline") or {}
 
             downstream_pipeline_id = downstream.get("id")
@@ -324,15 +444,13 @@ def collect_jobs(project_id, pipeline_id, depth=0, seen=None):
 
             jobs.extend(sub)
 
-        # deploy_stage NO es bridge.
-        # Es un job normal que dispara por curl al proyecto 1035.
+        # Pipeline disparado mediante curl por deploy_stage.
         triggered = find_triggered_pipeline_from_deploy_stage(
             project_id,
             jobs,
         )
 
         if triggered:
-
             sub = collect_jobs(
                 triggered["project_id"],
                 triggered["pipeline_id"],
@@ -346,6 +464,8 @@ def collect_jobs(project_id, pipeline_id, depth=0, seen=None):
             jobs.extend(sub)
 
     return jobs
+
+
 def list_roots(project_id, sha, ref=""):
     params = {"sha": sha, "order_by": "id", "sort": "desc", "per_page": 10}
     if ref and FILTRAR_REF:
