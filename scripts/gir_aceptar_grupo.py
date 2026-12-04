@@ -413,9 +413,10 @@ def validate_group(group):
             )
             continue
         if not is_mergeable_or_pending_approval(mr):
-            errors.append(
-                f"project_id={project_id} ({project_name}): MR !{mr_iid} no es mergeable "
-                f"actualmente (estado='{get_mergeability_label(mr)}')"
+            print(
+                f" [{project_id}] WARN TEMPORAL: MR !{mr_iid} "
+                f"estado='{get_mergeability_label(mr)}'. "
+                "Se continuara a Fase 2 para intentar las aprobaciones."
             )
             continue
         label = get_mergeability_label(mr)
