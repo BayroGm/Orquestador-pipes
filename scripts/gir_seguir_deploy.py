@@ -201,39 +201,91 @@ def downstream_project_id(downstream, fallback_project_id):
     return str(fallback_project_id)
     
 def collect_jobs(project_id, pipeline_id, depth=0, seen=None):
-    """
-    Jobs del pipeline y de sus pipelines hijos (bridges) hasta MAX_DEPTH.
-    Cada job lleva _project_id y _depth. Retorna None si GitLab fallo.
-    """
     seen = seen if seen is not None else set()
-    key = (str(project_id), str(pipeline_id))
+
+    project_id = str(project_id)
+    pipeline_id = str(pipeline_id)
+
+    key = (project_id, pipeline_id)
+
     if key in seen:
         return []
+
     seen.add(key)
 
-    _code, items = paged(f"projects/{project_id}/pipelines/{pipeline_id}/jobs")
+    code, items = paged(
+        f"projects/{project_id}/pipelines/{pipeline_id}/jobs",
+        {"include_retried": "true"},
+    )
+
     if items is None:
+        print(
+            f"WARN: no se pudieron consultar jobs de "
+            f"project={project_id}, pipeline={pipeline_id}, HTTP={code}"
+        )
         return None
+
+    print(
+        f"Explorando project={project_id}, pipeline={pipeline_id}, "
+        f"depth={depth}, jobs={len(items)}"
+    )
+
     jobs = []
+
     for job in items:
         job["_project_id"] = project_id
         job["_depth"] = depth
         jobs.append(job)
 
     if depth < MAX_DEPTH:
-        _code, bridges = paged(f"projects/{project_id}/pipelines/{pipeline_id}/bridges")
+        code, bridges = paged(
+            f"projects/{project_id}/pipelines/{pipeline_id}/bridges"
+        )
+
         if bridges is None:
+            print(
+                f"WARN: no se pudieron consultar bridges de "
+                f"project={project_id}, pipeline={pipeline_id}, HTTP={code}"
+            )
             return None
+
+        print(
+            f"Bridges encontrados en project={project_id}, "
+            f"pipeline={pipeline_id}: {len(bridges)}"
+        )
+
         for bridge in bridges:
             downstream = bridge.get("downstream_pipeline") or {}
-            if not downstream.get("id"):
+
+            downstream_pipeline_id = downstream.get("id")
+
+            if not downstream_pipeline_id:
                 continue
-            sub = collect_jobs(downstream.get("project_id", project_id), downstream["id"], depth + 1, seen)
+
+            downstream_project = downstream_project_id(
+                downstream,
+                project_id,
+            )
+
+            print(
+                f"Bridge '{bridge.get('name')}' -> "
+                f"project={downstream_project}, "
+                f"pipeline={downstream_pipeline_id}"
+            )
+
+            sub = collect_jobs(
+                downstream_project,
+                downstream_pipeline_id,
+                depth + 1,
+                seen,
+            )
+
             if sub is None:
                 return None
-            jobs.extend(sub)
-    return jobs
 
+            jobs.extend(sub)
+
+    return jobs
 
 def list_roots(project_id, sha, ref=""):
     """
