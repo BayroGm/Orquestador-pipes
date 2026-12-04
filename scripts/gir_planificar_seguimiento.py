@@ -133,7 +133,53 @@ def paged(path, params=None):
         if len(data) < 100:
             return 200, items
         page += 1
+def downstream_project_id(downstream, fallback_project_id):
+    """
+    Obtiene el project_id real de un downstream multi-project.
 
+    GitLab normalmente devuelve project_id, pero si no viene, se obtiene
+    desde web_url consultando el proyecto por su path.
+    """
+    project_id = downstream.get("project_id")
+
+    if project_id:
+        return str(project_id)
+
+    web_url = str(downstream.get("web_url") or "")
+
+    if "/-/pipelines/" not in web_url:
+        print(
+            f"WARN: downstream pipeline {downstream.get('id')} "
+            f"sin project_id ni web_url utilizable; "
+            f"se usara proyecto origen {fallback_project_id}"
+        )
+        return str(fallback_project_id)
+
+    project_path = urllib.parse.urlparse(web_url).path
+    project_path = project_path.split("/-/pipelines/", 1)[0].strip("/")
+
+    if not project_path:
+        return str(fallback_project_id)
+
+    encoded_path = urllib.parse.quote(project_path, safe="")
+    code, project = api(f"projects/{encoded_path}")
+
+    if code == 200 and isinstance(project, dict) and project.get("id"):
+        print(
+            f"Downstream multi-project resuelto: "
+            f"pipeline={downstream.get('id')} "
+            f"project_path={project_path} "
+            f"project_id={project['id']}"
+        )
+        return str(project["id"])
+
+    print(
+        f"WARN: no se pudo resolver el proyecto downstream "
+        f"'{project_path}' (HTTP {code}); "
+        f"se usara proyecto origen {fallback_project_id}"
+    )
+
+    return str(fallback_project_id)
 
 def collect_jobs(project_id, pipeline_id, depth=0, seen=None):
     seen = seen if seen is not None else set()
