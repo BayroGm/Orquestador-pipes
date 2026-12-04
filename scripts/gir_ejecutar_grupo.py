@@ -93,6 +93,8 @@ NUEVO_PIPELINE_ESPERA = int(os.getenv("GIR_NUEVO_PIPELINE_ESPERA", "300"))
 DISCOVERY_INTERVAL = int(os.getenv("GIR_DISCOVERY_INTERVAL", "10"))
 
 FAILED_PIPELINE_STATES = ("failed", "canceled", "cancelled", "skipped")
+RETRYABLE_PIPELINE_STATES = ("failed", "canceled", "cancelled")
+RETRY_CONFIRM_TIMEOUT = int(os.getenv("GIR_RETRY_CONFIRM_TIMEOUT", "60"))
 
 
 def fail(message):
@@ -641,6 +643,86 @@ def follow_and_save(entry, project_id, project_name, branch_name, baseline_id, p
     return result
 
 
+def get_pipeline(project_id, pipeline_id):
+    encoded_project = urllib.parse.quote(str(project_id), safe="")
+    url = f"{CI_API_V4_URL}/projects/{encoded_project}/pipelines/{pipeline_id}"
+    status, body = api_request("GET", url, fail_on_network_error=False)
+    if status != 200 or not isinstance(body, dict):
+        return None
+    return body
+
+
+def pipeline_changed_state(project_id, pipeline_id, timeout):
+    """Espera hasta `timeout` s a que el pipeline salga de failed/canceled. Retorna el pipeline o None."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        current = get_pipeline(project_id, pipeline_id)
+        if current and str(current.get("status", "")).lower() not in RETRYABLE_PIPELINE_STATES:
+            return current
+        time.sleep(3)
+    return None
+
+
+def retry_jobs_individually(project_id, pipeline_id):
+    """Fallback: reintenta uno por uno los jobs failed/canceled del pipeline. Retorna cuantos reintento."""
+    encoded_project = urllib.parse.quote(str(project_id), safe="")
+    url = f"{CI_API_V4_URL}/projects/{encoded_project}/pipelines/{pipeline_id}/jobs?per_page=100"
+    status, jobs = api_request("GET", url, fail_on_network_error=False)
+    if status != 200 or not isinstance(jobs, list):
+        print(f"WARN: no se pudieron listar los jobs del pipeline #{pipeline_id} (HTTP {status})")
+        return 0
+
+    print(f"Jobs del pipeline #{pipeline_id}: {len(jobs)}")
+    for j in jobs:
+        print(f"   - {j.get('name')}: {j.get('status')}")
+
+    retried = 0
+    for j in jobs:
+        if j.get("status") in ("failed", "canceled"):
+            code, body = api_request(
+                "POST", f"{CI_API_V4_URL}/projects/{encoded_project}/jobs/{j['id']}/retry",
+                fail_on_network_error=False,
+            )
+            if code in (200, 201):
+                retried += 1
+                print(f"   Retry job '{j.get('name')}' OK")
+            else:
+                print(f"   WARN: retry job '{j.get('name')}' fallo: HTTP {code} - {body}")
+    return retried
+
+
+def retry_pipeline(project_id, pipeline):
+    pipeline_id = pipeline["id"]
+    fresh = get_pipeline(project_id, pipeline_id) or pipeline
+    state = str(fresh.get("status", "")).lower()
+
+    if state not in RETRYABLE_PIPELINE_STATES:
+        print(f"El pipeline #{pipeline_id} esta en '{state}': no necesita Retry.")
+        return fresh
+
+    print(f"El pipeline #{pipeline_id} esta en '{state}' -> se le da Retry por API")
+    encoded_project = urllib.parse.quote(str(project_id), safe="")
+    url = f"{CI_API_V4_URL}/projects/{encoded_project}/pipelines/{pipeline_id}/retry"
+    code, body = api_request("POST", url)
+    print(f"Respuesta del retry del pipeline: HTTP {code}")
+
+    if code in (200, 201):
+        changed = pipeline_changed_state(project_id, pipeline_id, RETRY_CONFIRM_TIMEOUT)
+        if changed:
+            print(f"Pipeline #{pipeline_id}: {changed.get('status')}")
+            return changed
+        print("El retry del pipeline no cambio su estado; se intenta job por job...")
+
+    if retry_jobs_individually(project_id, pipeline_id) > 0:
+        changed = pipeline_changed_state(project_id, pipeline_id, RETRY_CONFIRM_TIMEOUT)
+        if changed:
+            print(f"Pipeline #{pipeline_id}: {changed.get('status')}")
+            return changed
+
+    print(f"WARN: GitLab no reactivo el pipeline #{pipeline_id}. No hay jobs reintentables; "
+          "hay que lanzar un pipeline nuevo en la rama.")
+    return get_pipeline(project_id, pipeline_id) or fresh
+
 def run_refresh_mode(entry, run_info):
     """
     RETRY del job: no toca la rama. Busca un pipeline mas reciente que el
@@ -692,6 +774,9 @@ def run_refresh_mode(entry, run_info):
         print(f"ERROR: {message}")
         mark_failed(message, baseline_id)
         sys.exit(1)
+
+    # Si el ultimo pipeline quedo failed/canceled, se le da Retry (mismo pipeline)
+    pipelines = pipelines[:-1] + [retry_pipeline(project_id, pipelines[-1])]
 
     result = follow_and_save(entry, project_id, project_name, branch_name, baseline_id, pipelines, 0, True)
     if result != "success":

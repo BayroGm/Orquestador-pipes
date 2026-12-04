@@ -1,8 +1,17 @@
 {
-  "folio": "123456",
-  "chg": "CHG0012345",
-  "comentarios": "13/10/2026",
+  "folio": "202036 - QSAI- Programa de gestión",
+  "chg": "CHG0968991",
+  "comentarios": "GIR MASIVO - CHG0968991 Canal: Piloto BAEM (Prueba GIR Masivo) 03/12/2026",
   "id_proyectos": [
-    7146
+    7062,
+    4558,
+    3709,
+    6945,
+    4834,
+    3741,
+    6992,
+    6637,
+    4624,
+    4863
   ]
 }
