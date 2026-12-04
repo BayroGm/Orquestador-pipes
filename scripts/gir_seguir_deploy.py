@@ -32,15 +32,13 @@ Como encuentra el job (se recalcula en CADA consulta, por eso un RETRY del job
 vuelve a tomar el estado actual sin recordar nada):
   1. Pipelines del proyecto con sha == MERGE_SHA (y rama == MERGE_REF).
   2. Jobs de ese pipeline y de sus pipelines hijos (bridges) hasta
-     GIR_DEPLOY_DEPTH niveles (por defecto 1: el hijo "Launch").
-  3. Si hay varios jobs con ese nombre se toma el mas superficial y mas nuevo
-     (si reintentaron el job en el proyecto, se toma el reintento).
-  4. Si el pipeline mas nuevo todavia no termino y aun no tiene el job, espera
-     (no usa un pipeline viejo con resultado viejo).
-
-Retry: si el deploy ya paso -> verde sin hacer nada; si fallo -> sigue en rojo
-(NO se vuelve a ejecutar); si esta en manual -> play y tracking; si esta
-pendiente o corriendo -> vuelve a vigilarlo.
+     GIR_DEPLOY_DEPTH niveles.
+  3. NUEVO: el job "deploy_stage" dispara por curl (no por trigger:) el pipeline
+     de deploy en el proyecto 1035. Ese pipeline NO aparece en /bridges, asi que
+     se lee la respuesta JSON del curl desde el trace de deploy_stage para
+     obtener el pipeline EXACTO que ese job creo.
+  4. Si hay varios jobs con ese nombre se toma el mas superficial y mas nuevo.
+  5. Si el pipeline mas nuevo todavia no termino y aun no tiene el job, espera.
 
 Solo libreria estandar.
 """
@@ -56,7 +54,6 @@ import urllib.request
 
 CI_API_V4_URL = os.getenv("CI_API_V4_URL", "").strip().rstrip("/")
 ACCESS_TOKEN = os.getenv("ACCESS_TOKEN", "").strip()
-
 GIR_PROJECT_ID = os.getenv("GIR_PROJECT_ID", "").strip()
 MERGE_SHA = os.getenv("MERGE_SHA", "").strip()
 MERGE_REF = os.getenv("MERGE_REF", "").strip()
@@ -67,7 +64,6 @@ PROJECT_NAME = os.getenv("PROJECT_NAME", "").strip() or GIR_PROJECT_ID
 MOTIVO_FALLO = os.getenv("MOTIVO_FALLO", "").strip()
 MOTIVO_AVISO = os.getenv("MOTIVO_AVISO", "").strip()
 PLAY = os.getenv("GIR_DEPLOY_PLAY", "true").strip().lower() in ("true", "1", "yes")
-
 DEPLOY_PREFIX = os.getenv("GIR_DEPLOY_PREFIX", "deploy-prd").strip().lower()
 SALA_B_MARCA = os.getenv("GIR_SALA_B_MARCA", "prdsb").strip().lower()
 MAX_DEPTH = int(os.getenv("GIR_DEPLOY_DEPTH", "1"))
@@ -77,12 +73,18 @@ DISCOVER_TIMEOUT = int(os.getenv("GIR_DEPLOY_DESCUBRIR_TIMEOUT", "120"))
 MAX_ERRORS = int(os.getenv("GIR_DEPLOY_MAX_ERRORS", "20"))
 TRACE_LINES = int(os.getenv("GIR_DEPLOY_TRACE_LINES", "20"))
 
+# Job de la aplicacion que dispara por curl el pipeline de deploy, y proyecto destino
+TRIGGER_JOB_NAME = os.getenv("GIR_TRIGGER_JOB_NAME", "deploy_stage").strip()
+TRIGGER_PROJECT_ID = os.getenv("GIR_TRIGGER_PROJECT_ID", "1035").strip()
+
 GIT_SSL_NO_VERIFY = os.getenv("GIT_SSL_NO_VERIFY", "false").strip().lower() in ("true", "1", "yes")
 SSL_CONTEXT = ssl._create_unverified_context() if GIT_SSL_NO_VERIFY else None
 
 TERMINAL_PIPELINE = {"success", "failed", "canceled", "cancelled", "skipped"}
 FINAL_JOB = ("success", "failed", "canceled", "cancelled", "skipped")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+_LOGGED_TRIGGERS = set()
 
 
 def fail(message):
@@ -101,7 +103,6 @@ def is_deploy_job(job_name):
 # ─────────────────────────────────────────
 # API (nunca termina el script: devuelve codigo + cuerpo)
 # ─────────────────────────────────────────
-
 def api(path, params=None, raw=False):
     url = f"{CI_API_V4_URL}/{path.lstrip('/')}"
     if params:
@@ -152,273 +153,136 @@ def paged(path, params=None):
             return 200, items
         page += 1
 
-def downstream_project_id(downstream, fallback_project_id):
+
+# ─────────────────────────────────────────
+# Pipeline disparado por curl (deploy_stage -> proyecto 1035)
+# ─────────────────────────────────────────
+def _pipeline_ids_from_trace(trace):
     """
-    Obtiene el project_id real de un downstream multi-project.
-
-    GitLab normalmente devuelve project_id, pero si no viene, se obtiene
-    desde web_url consultando el proyecto por su path.
+    Busca en el trace la respuesta JSON de POST /projects/<TRIGGER_PROJECT_ID>/trigger/pipeline.
+    La respuesta es un objeto con "id" y "project_id" (y objetos anidados como "user"),
+    por eso se decodifica JSON de verdad en vez de usar un regex con llaves.
+    Retorna la lista de pipeline_id encontrados (en orden de aparicion).
     """
-    project_id = downstream.get("project_id")
-
-    if project_id:
-        return str(project_id)
-
-    web_url = str(downstream.get("web_url") or "")
-
-    if "/-/pipelines/" not in web_url:
-        print(
-            f"WARN: downstream pipeline {downstream.get('id')} "
-            f"sin project_id ni web_url utilizable; "
-            f"se usara proyecto origen {fallback_project_id}"
-        )
-        return str(fallback_project_id)
-
-    project_path = urllib.parse.urlparse(web_url).path
-    project_path = project_path.split("/-/pipelines/", 1)[0].strip("/")
-
-    if not project_path:
-        return str(fallback_project_id)
-
-    encoded_path = urllib.parse.quote(project_path, safe="")
-    code, project = api(f"projects/{encoded_path}")
-
-    if code == 200 and isinstance(project, dict) and project.get("id"):
-        print(
-            f"Downstream multi-project resuelto: "
-            f"pipeline={downstream.get('id')} "
-            f"project_path={project_path} "
-            f"project_id={project['id']}"
-        )
-        return str(project["id"])
-
-    print(
-        f"WARN: no se pudo resolver el proyecto downstream "
-        f"'{project_path}' (HTTP {code}); "
-        f"se usara proyecto origen {fallback_project_id}"
-    )
-
-    return str(fallback_project_id)
- def find_triggered_pipeline_from_deploy_stage(project_id, jobs):
-    """
-    Obtiene el pipeline exacto disparado por deploy_stage.
-
-    deploy_stage ejecuta curl contra:
-        /api/v4/projects/1035/trigger/pipeline
-
-    Como es un curl y no un trigger: nativo, el downstream no aparece
-    en /bridges. La respuesta JSON del curl queda en el trace del job
-    y contiene el id real del pipeline creado.
-    """
-
-    deploy_project_id = "1035"
-
-    for job in jobs:
-        if job.get("name") != "deploy_stage":
+    decoder = json.JSONDecoder()
+    ids = []
+    pos = 0
+    while True:
+        start = trace.find("{", pos)
+        if start == -1:
+            break
+        try:
+            obj, end = decoder.raw_decode(trace, start)
+        except ValueError:
+            pos = start + 1
             continue
+        if (
+            isinstance(obj, dict)
+            and obj.get("id")
+            and str(obj.get("project_id")) == TRIGGER_PROJECT_ID
+            and ("web_url" in obj or "sha" in obj or "status" in obj)
+        ):
+            ids.append(str(obj["id"]))
+        pos = end
 
-        job_id = job.get("id")
+    if not ids:
+        # Fallback: URL del pipeline en el proyecto destino (si el curl la imprimio)
+        for match in re.finditer(r"/-/pipelines/(\d+)", trace):
+            ids.append(match.group(1))
+    return ids
 
-        if not job_id:
-            continue
 
-        print(
-            f"Encontrado deploy_stage: "
-            f"project={project_id}, "
-            f"job={job_id}, "
-            f"status={job.get('status')}"
-        )
+def find_triggered_pipeline_from_deploy_stage(project_id, jobs):
+    """
+    deploy_stage dispara por curl el pipeline de deploy en el proyecto 1035, asi
+    que NO aparece en /bridges. La respuesta del curl queda en el trace del job
+    y contiene el id del pipeline que ESE job creo.
+    Retorna {"project_id", "pipeline_id"} o None.
+    """
+    candidates_jobs = [j for j in jobs if j.get("name") == TRIGGER_JOB_NAME and j.get("id")]
+    # El mas nuevo primero (por si hubo reintentos)
+    candidates_jobs.sort(key=lambda j: int(j["id"]), reverse=True)
 
-        code, trace = api(
-            f"projects/{project_id}/jobs/{job_id}/trace",
-            raw=True,
-        )
-
+    for job in candidates_jobs:
+        job_id = job["id"]
+        code, trace = api(f"projects/{project_id}/jobs/{job_id}/trace", raw=True)
         if code != 200 or not trace:
-            print(
-                f"WARN: no se pudo leer el trace de deploy_stage "
-                f"project={project_id}, job={job_id}, HTTP={code}"
-            )
+            print(f"WARN: no se pudo leer el trace de {TRIGGER_JOB_NAME} project={project_id} job={job_id} HTTP={code}")
             continue
 
-        # La respuesta de POST /trigger/pipeline contiene al menos:
-        # {"id": 616216, ..., "project_id": 1035, ...}
-        #
-        # Se buscan todas las coincidencias y se utiliza la última,
-        # porque la respuesta del curl aparece al final del script.
-        matches = re.findall(
-            r'\{[^{}]*'
-            r'"id"\s*:\s*(\d+)'
-            r'[^{}]*'
-            r'"project_id"\s*:\s*(\d+)'
-            r'[^{}]*\}',
-            trace,
-            flags=re.DOTALL,
-        )
-
-        candidates = [
-            (pipeline_id, detected_project_id)
-            for pipeline_id, detected_project_id in matches
-            if str(detected_project_id) == deploy_project_id
-        ]
-
-        if not candidates:
-            # Fallback por si GitLab devuelve project_id antes de id.
-            reverse_matches = re.findall(
-                r'\{[^{}]*'
-                r'"project_id"\s*:\s*(\d+)'
-                r'[^{}]*'
-                r'"id"\s*:\s*(\d+)'
-                r'[^{}]*\}',
-                trace,
-                flags=re.DOTALL,
-            )
-
-            candidates = [
-                (pipeline_id, detected_project_id)
-                for detected_project_id, pipeline_id in reverse_matches
-                if str(detected_project_id) == deploy_project_id
-            ]
-
-        if not candidates:
-            print(
-                f"WARN: el trace de deploy_stage job={job_id} "
-                f"no contiene la respuesta del pipeline disparado "
-                f"en el proyecto {deploy_project_id}"
-            )
+        ids = _pipeline_ids_from_trace(ANSI.sub("", trace))
+        if not ids:
+            print(f"WARN: el trace de {TRIGGER_JOB_NAME} job={job_id} no contiene el pipeline disparado en el proyecto {TRIGGER_PROJECT_ID}")
             continue
 
-        pipeline_id, detected_project_id = candidates[-1]
-
-        # Validar que el pipeline realmente existe en 1035.
-        pipeline_code, pipeline = api(
-            f"projects/{detected_project_id}/pipelines/{pipeline_id}"
-        )
-
-        if pipeline_code != 200 or not isinstance(pipeline, dict):
-            print(
-                f"WARN: el pipeline detectado "
-                f"project={detected_project_id}, pipeline={pipeline_id} "
-                f"no pudo validarse, HTTP={pipeline_code}"
-            )
+        pipeline_id = ids[-1]
+        pcode, pipeline = api(f"projects/{TRIGGER_PROJECT_ID}/pipelines/{pipeline_id}")
+        if pcode != 200 or not isinstance(pipeline, dict):
+            print(f"WARN: el pipeline {pipeline_id} del proyecto {TRIGGER_PROJECT_ID} no pudo validarse (HTTP {pcode})")
             continue
 
-        print(
-            f"Pipeline exacto disparado por deploy_stage: "
-            f"source_project={project_id}, "
-            f"source_job={job_id}, "
-            f"deploy_project={detected_project_id}, "
-            f"deploy_pipeline={pipeline_id}, "
-            f"status={pipeline.get('status')}"
-        )
-
-        return {
-            "project_id": str(detected_project_id),
-            "pipeline_id": str(pipeline_id),
-        }
+        key = (str(project_id), str(job_id), pipeline_id)
+        if key not in _LOGGED_TRIGGERS:
+            _LOGGED_TRIGGERS.add(key)
+            print(f"Pipeline exacto disparado por {TRIGGER_JOB_NAME}: source_project={project_id} "
+                  f"source_job={job_id} deploy_project={TRIGGER_PROJECT_ID} deploy_pipeline={pipeline_id} "
+                  f"status={pipeline.get('status')}")
+        return {"project_id": str(TRIGGER_PROJECT_ID), "pipeline_id": pipeline_id}
 
     return None
 
-def collect_jobs(project_id, pipeline_id, depth=0, seen=None):
-    seen = seen if seen is not None else set()
 
+def collect_jobs(project_id, pipeline_id, depth=0, seen=None):
+    """
+    Jobs del pipeline, de sus pipelines hijos (bridges) y del pipeline disparado
+    por curl desde deploy_stage, hasta MAX_DEPTH. Cada job lleva _project_id y
+    _depth. Retorna None si GitLab fallo.
+    """
+    seen = seen if seen is not None else set()
     project_id = str(project_id)
     pipeline_id = str(pipeline_id)
-
     key = (project_id, pipeline_id)
-
     if key in seen:
         return []
-
     seen.add(key)
 
-    code, items = paged(
-        f"projects/{project_id}/pipelines/{pipeline_id}/jobs"
-    )
-
+    code, items = paged(f"projects/{project_id}/pipelines/{pipeline_id}/jobs")
     if items is None:
-        print(
-            f"WARN: no se pudieron consultar jobs de "
-            f"project={project_id}, pipeline={pipeline_id}, HTTP={code}"
-        )
+        print(f"WARN: no se pudieron consultar jobs de project={project_id} pipeline={pipeline_id} HTTP={code}")
         return None
 
-    print(
-        f"Explorando project={project_id}, "
-        f"pipeline={pipeline_id}, "
-        f"depth={depth}, jobs={len(items)}"
-    )
-
     jobs = []
-
     for job in items:
         job["_project_id"] = project_id
         job["_depth"] = depth
         jobs.append(job)
 
     if depth < MAX_DEPTH:
-        # Downstreams creados mediante trigger: nativo.
-        code, bridges = paged(
-            f"projects/{project_id}/pipelines/{pipeline_id}/bridges"
-        )
-
+        # 1) Child / downstream pipelines nativos (trigger:)
+        code, bridges = paged(f"projects/{project_id}/pipelines/{pipeline_id}/bridges")
         if bridges is None:
-            print(
-                f"WARN: no se pudieron consultar bridges de "
-                f"project={project_id}, pipeline={pipeline_id}, HTTP={code}"
-            )
+            print(f"WARN: no se pudieron consultar bridges de project={project_id} pipeline={pipeline_id} HTTP={code}")
             bridges = []
-
-        print(
-            f"Bridges encontrados en project={project_id}, "
-            f"pipeline={pipeline_id}: {len(bridges)}"
-        )
-
         for bridge in bridges:
             downstream = bridge.get("downstream_pipeline") or {}
-
-            downstream_pipeline_id = downstream.get("id")
-
-            if not downstream_pipeline_id:
+            if not downstream.get("id"):
                 continue
-
-            downstream_project_id = downstream.get(
-                "project_id",
-                project_id,
-            )
-
-            sub = collect_jobs(
-                downstream_project_id,
-                downstream_pipeline_id,
-                depth + 1,
-                seen,
-            )
-
+            sub = collect_jobs(downstream.get("project_id", project_id), downstream["id"], depth + 1, seen)
             if sub is None:
                 return None
-
             jobs.extend(sub)
 
-        # Pipeline disparado mediante curl por deploy_stage.
-        triggered = find_triggered_pipeline_from_deploy_stage(
-            project_id,
-            jobs,
-        )
-
+        # 2) Pipeline disparado por curl desde deploy_stage (no es bridge)
+        triggered = find_triggered_pipeline_from_deploy_stage(project_id, jobs)
         if triggered:
-            sub = collect_jobs(
-                triggered["project_id"],
-                triggered["pipeline_id"],
-                depth + 1,
-                seen,
-            )
-
+            sub = collect_jobs(triggered["project_id"], triggered["pipeline_id"], depth + 1, seen)
             if sub is None:
                 return None
-
             jobs.extend(sub)
 
     return jobs
+
+
 def list_roots(project_id, sha, ref=""):
     """
     Pipelines del proyecto con ese sha (y de esa rama, si se indica), del mas
@@ -492,7 +356,6 @@ def discover(project_id, sha, ref=""):
 # ─────────────────────────────────────────
 # Detalle de fallos
 # ─────────────────────────────────────────
-
 def trace_tail(project_id, job_id):
     code, trace = api(f"projects/{project_id}/jobs/{job_id}/trace", raw=True)
     if code != 200 or not trace:
@@ -514,7 +377,6 @@ def print_failed_siblings(project_id, pipeline_id, exclude_id):
 # ─────────────────────────────────────────
 # Descubrimiento, play y seguimiento
 # ─────────────────────────────────────────
-
 def discover_names():
     deadline = time.time() + DISCOVER_TIMEOUT
     print(f"Sin DEPLOY_JOB_NAME: se buscan los {DEPLOY_PREFIX}* del merge {MERGE_SHA[:8]} "
@@ -565,7 +427,6 @@ def track(names):
     results = {}
     played = set()
     errors = 0
-
     while True:
         found = resolve_jobs(GIR_PROJECT_ID, MERGE_SHA, names, MERGE_REF)
         if found is None:
@@ -576,7 +437,6 @@ def track(names):
             time.sleep(CHECK_INTERVAL)
             continue
         errors = 0
-
         for name in names:
             if name in results:
                 continue
@@ -586,13 +446,12 @@ def track(names):
                     print(f"{name}: todavia no existe en el pipeline del merge; se espera...")
                     last[name] = "none"
                 continue
-
             status = str(job.get("status", "")).lower()
             key = f"{job['id']}:{status}"
             if last.get(name) == key and status not in FINAL_JOB:
                 continue
             if not str(last.get(name, "")).startswith(f"{job['id']}:"):
-                print(f"\n{'=' * 44}\nProyecto : {PROJECT_NAME}\nJob      : {name}  (sala {classify_sala(name)})"
+                print(f"\n{'=' * 44}\nProyecto : {PROJECT_NAME}\nJob      : {name} (sala {classify_sala(name)})"
                       f"\nPipeline : {job.get('pipeline', {}).get('id', '?')}\nLink     : {job.get('web_url') or 'no disponible'}\n{'=' * 44}\n")
             last[name] = key
 
@@ -631,7 +490,6 @@ def track(names):
             else:
                 print(f"{name}: aun no esta listo ({status})...")
         sys.stdout.flush()
-
         if all(n in results for n in names):
             break
         if time.time() - start >= TIMEOUT:
@@ -639,7 +497,6 @@ def track(names):
             print(f"\nERROR: timeout ({TIMEOUT}s) esperando: {', '.join(pending)}")
             sys.exit(1)
         time.sleep(CHECK_INTERVAL)
-
     print("\nResumen: " + ", ".join(f"{n}={r}" for n, r in results.items()))
     sys.exit(0 if all(r == "success" for r in results.values()) else 1)
 
@@ -649,15 +506,12 @@ def main():
         sys.stdout.reconfigure(line_buffering=True)
     except Exception:
         pass
-
     if MOTIVO_FALLO:
         fail(MOTIVO_FALLO)
-
     for var, val in (("CI_API_V4_URL", CI_API_V4_URL), ("ACCESS_TOKEN", ACCESS_TOKEN),
                      ("GIR_PROJECT_ID", GIR_PROJECT_ID), ("MERGE_SHA", MERGE_SHA)):
         if not val:
             fail(f"Falta {var}")
-
     if MOTIVO_AVISO:
         print(f"AVISO del planificador: {MOTIVO_AVISO}")
     print(f"Seguimiento de deploy | proyecto {PROJECT_NAME} ({GIR_PROJECT_ID}) | merge {MERGE_SHA[:8]} "
