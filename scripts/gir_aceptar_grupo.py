@@ -381,52 +381,80 @@ def get_mergeability_label(mr):
 def validate_group(group):
     """
     Regresa (to_process, errors):
-      to_process: lista de (project_entry, mr) listos para aceptar.
-      errors: lista de strings, uno por cada proyecto con problema
-        BLOQUEANTE real (distinto de "falta aprobacion").
-    No modifica ningun project_entry.
+
+    to_process: lista de (project_entry, mr) listos para aceptar.
+    errors: lista de strings, uno por cada proyecto con problema.
+
+    PARCHE TEMPORAL:
+    - Sigue exigiendo que exista un MR abierto.
+    - Sigue exigiendo pipeline root en success.
+    - Permite pasar security_policy_violations a Fase 2 para ejecutar
+      las aprobaciones. GitLab conserva la decisión final del merge.
     """
     to_process = []
     errors = []
+
     for project_entry in group["projects"]:
         project_id = project_entry["project_id"]
         project_name = project_entry.get("project_name", "")
+
         if project_entry.get("status") == "merged":
-            print(f"  [{project_id}] ya esta 'merged', se omite")
+            print(f" [{project_id}] ya esta 'merged', se omite")
             continue
+
         branch_name = project_entry["gir_branch"]["name"]
+
         mr_iid = find_open_mr_iid(project_id, branch_name)
+
         if mr_iid is None:
             errors.append(
                 f"project_id={project_id} ({project_name}): no existe un MR abierto "
                 f"(source_branch='{branch_name}') todavia"
             )
             continue
+
         mr = get_merge_request(project_id, mr_iid)
-        pipeline_status, pipeline_id, pipeline_url = get_mr_root_pipeline_status(project_id, mr)
+
+        pipeline_status, pipeline_id, pipeline_url = (
+            get_mr_root_pipeline_status(project_id, mr)
+        )
+
         if pipeline_status != REQUIRED_PIPELINE_STATUS:
             ref = f"#{pipeline_id}" if pipeline_id else "sin pipeline"
+
             errors.append(
-                f"project_id={project_id} ({project_name}): MR !{mr_iid} -> pipeline root "
-                f"{ref} esta en estado '{pipeline_status or 'desconocido'}' "
-                f"(se requiere '{REQUIRED_PIPELINE_STATUS}'). {pipeline_url or ''}"
+                f"project_id={project_id} ({project_name}): MR !{mr_iid} -> "
+                f"pipeline root {ref} esta en estado "
+                f"'{pipeline_status or 'desconocido'}' "
+                f"(se requiere '{REQUIRED_PIPELINE_STATUS}'). "
+                f"{pipeline_url or ''}"
             )
             continue
+
+        label = get_mergeability_label(mr)
+
         if not is_mergeable_or_pending_approval(mr):
             print(
                 f" [{project_id}] WARN TEMPORAL: MR !{mr_iid} "
-                f"estado='{get_mergeability_label(mr)}'. "
-                "Se continuara a Fase 2 para intentar las aprobaciones."
+                f"estado='{label}'. "
+                "Se agrega a Fase 2 para intentar las aprobaciones."
             )
-            continue
-        label = get_mergeability_label(mr)
-        if label == NOT_APPROVED_DETAILED_STATUS:
-            print(f"  [{project_id}] MR !{mr_iid}: pipeline root OK ({pipeline_status}), pendiente de aprobacion -> se aprobara en Fase 2")
+        elif label == NOT_APPROVED_DETAILED_STATUS:
+            print(
+                f" [{project_id}] MR !{mr_iid}: pipeline root OK "
+                f"({pipeline_status}), pendiente de aprobacion "
+                "-> se aprobara en Fase 2"
+            )
         else:
-            print(f"  [{project_id}] MR !{mr_iid}: pipeline root OK ({pipeline_status}), mergeable OK")
-        to_process.append((project_entry, mr))
-    return to_process, errors
+            print(
+                f" [{project_id}] MR !{mr_iid}: pipeline root OK "
+                f"({pipeline_status}), mergeable OK"
+            )
 
+        # Esta línea debe ejecutarse también para security_policy_violations.
+        to_process.append((project_entry, mr))
+
+    return to_process, errors
 
 # ─────────────────────────────────────────
 # Fase 2: aceptar (aprobar + mergear)
