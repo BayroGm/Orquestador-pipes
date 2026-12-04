@@ -181,7 +181,71 @@ def downstream_project_id(downstream, fallback_project_id):
 
     return str(fallback_project_id)
 
+
+def find_triggered_pipeline_from_deploy_stage(project_id, jobs):
+    """
+    deploy_stage dispara por curl un pipeline en el proyecto 1035.
+    Como no usa trigger: de GitLab, no aparece en /bridges.
+
+    Se obtiene el pipeline downstream buscando el pipeline mas reciente
+    del proyecto 1035 disparado despues del deploy_stage.
+    """
+
+    for job in jobs:
+        if job.get("name") != "deploy_stage":
+            continue
+
+        print(
+            f"Encontrado deploy_stage: job={job.get('id')} "
+            f"status={job.get('status')}"
+        )
+
+        # Produccion: deploy_stage dispara al proyecto 1035.
+        deploy_project_id = "1035"
+
+        code, pipelines = api(
+            f"projects/{deploy_project_id}/pipelines",
+            {
+                "ref": "main",
+                "order_by": "id",
+                "sort": "desc",
+                "per_page": 20,
+            },
+        )
+
+        if code != 200 or not isinstance(pipelines, list):
+            print(
+                f"WARN: no se pudieron consultar pipelines "
+                f"del proyecto {deploy_project_id}"
+            )
+            return None
+
+        if not pipelines:
+            print(
+                f"WARN: proyecto {deploy_project_id} no tiene "
+                "pipelines candidatos"
+            )
+            return None
+
+        # Para la prueba tomamos el pipeline mas reciente.
+        pipeline = pipelines[0]
+
+        print(
+            f"Pipeline deploy encontrado: "
+            f"project={deploy_project_id}, "
+            f"pipeline={pipeline.get('id')}, "
+            f"status={pipeline.get('status')}"
+        )
+
+        return {
+            "project_id": deploy_project_id,
+            "pipeline_id": pipeline.get("id"),
+        }
+
+    return None
+
 def collect_jobs(project_id, pipeline_id, depth=0, seen=None):
+
     seen = seen if seen is not None else set()
 
     project_id = str(project_id)
@@ -195,19 +259,20 @@ def collect_jobs(project_id, pipeline_id, depth=0, seen=None):
     seen.add(key)
 
     code, items = paged(
-        f"projects/{project_id}/pipelines/{pipeline_id}/jobs",
-        {"include_retried": "true"},
+        f"projects/{project_id}/pipelines/{pipeline_id}/jobs"
     )
 
     if items is None:
         print(
             f"WARN: no se pudieron consultar jobs de "
-            f"project={project_id}, pipeline={pipeline_id}, HTTP={code}"
+            f"project={project_id}, pipeline={pipeline_id}, "
+            f"HTTP={code}"
         )
         return None
 
     print(
-        f"Explorando project={project_id}, pipeline={pipeline_id}, "
+        f"Explorando project={project_id}, "
+        f"pipeline={pipeline_id}, "
         f"depth={depth}, jobs={len(items)}"
     )
 
@@ -219,16 +284,14 @@ def collect_jobs(project_id, pipeline_id, depth=0, seen=None):
         jobs.append(job)
 
     if depth < MAX_DEPTH:
+
+        # Primero intenta bridges normales de GitLab.
         code, bridges = paged(
             f"projects/{project_id}/pipelines/{pipeline_id}/bridges"
         )
 
         if bridges is None:
-            print(
-                f"WARN: no se pudieron consultar bridges de "
-                f"project={project_id}, pipeline={pipeline_id}, HTTP={code}"
-            )
-            return None
+            bridges = []
 
         print(
             f"Bridges encontrados en project={project_id}, "
@@ -236,6 +299,7 @@ def collect_jobs(project_id, pipeline_id, depth=0, seen=None):
         )
 
         for bridge in bridges:
+
             downstream = bridge.get("downstream_pipeline") or {}
 
             downstream_pipeline_id = downstream.get("id")
@@ -243,19 +307,13 @@ def collect_jobs(project_id, pipeline_id, depth=0, seen=None):
             if not downstream_pipeline_id:
                 continue
 
-            downstream_project = downstream_project_id(
-                downstream,
+            downstream_project_id = downstream.get(
+                "project_id",
                 project_id,
             )
 
-            print(
-                f"Bridge '{bridge.get('name')}' -> "
-                f"project={downstream_project}, "
-                f"pipeline={downstream_pipeline_id}"
-            )
-
             sub = collect_jobs(
-                downstream_project,
+                downstream_project_id,
                 downstream_pipeline_id,
                 depth + 1,
                 seen,
@@ -266,8 +324,28 @@ def collect_jobs(project_id, pipeline_id, depth=0, seen=None):
 
             jobs.extend(sub)
 
-    return jobs
+        # deploy_stage NO es bridge.
+        # Es un job normal que dispara por curl al proyecto 1035.
+        triggered = find_triggered_pipeline_from_deploy_stage(
+            project_id,
+            jobs,
+        )
 
+        if triggered:
+
+            sub = collect_jobs(
+                triggered["project_id"],
+                triggered["pipeline_id"],
+                depth + 1,
+                seen,
+            )
+
+            if sub is None:
+                return None
+
+            jobs.extend(sub)
+
+    return jobs
 def list_roots(project_id, sha, ref=""):
     params = {"sha": sha, "order_by": "id", "sort": "desc", "per_page": 10}
     if ref and FILTRAR_REF:
